@@ -1,0 +1,7 @@
+Package {
+    name: "wasm"
+    src: "."
+    deps: [Dep { name: "inblood", caps: [.Net] }]
+    caps: [.Net]
+    ffi: Ffi { symbols: ["inblood_*"] }
+}

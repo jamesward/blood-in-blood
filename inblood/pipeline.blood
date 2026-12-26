@@ -1,0 +1,25 @@
+/// Two helpers of the compiler's own tests (MIT, Anomaly), which it doesn't export.
+namespace inblood;
+
+fn evidence_request() -> blood.query.QueryRequest {
+    let fence = blood.store_v2.Store.new(7, "evidence").fence()
+    let d = blood_core.DomainDigest { space: blood_core.CacheSpace { toolchain: fence.exact, format: blood_core.CACHE_FORMAT }, policy: fence.scope }
+    blood.query.QueryRequest {
+        cache_dir: "/cache", mode: .Incremental, checkout: .Some(blood_core.digest("test.checkout", [1u8]))
+        domains: blood.query.StageDomains { expand: d, contract: d, check: d, access: d, emit: d, bake: d, instance: d, link: d, tests: d }
+        ban: blood.query.BanFence { space: d.space, state: .Clean, epoch: 1 }, scope: .Workspace([])
+    }
+}
+
+fn link_test_main(prog: blood.query.ClosedBundle) -> compiler.BirModule fails { blood.eval.Gap } {
+    let units: Vec<blood.link.LinkUnit> = [cu.unit.clone() for cu in prog.units]
+    let consts: Vec<blood.Baked> = [c.baked.clone() for c in prog.consts]
+    let rt: Vec<blood.link.RtBinding> = [blood.link.RtBinding { name: r.name.clone(), id: prog.units[r.unit_index].content } for r in prog.runtime]
+    let entry = match prog.entry { blood.query.BundleEntry.Main { entry_unit, .. } => prog.units[entry_unit].unit.id, _ => fail blood.eval.Gap { what: "test program must have a function entry" } }
+    try {
+        blood.link.link_bir_named(units, prog.sigs, consts, [], rt, prog.target, compiler.EntryAbi.Report, Option.Some(entry), blood.link.LinearPolicy.AllowWithProof, blood.link.UnitFaults.Refuse)?.wire.module
+    } catch {
+        compiler.BodyGap { reason } => fail blood.eval.Gap { what: reason }
+        _ => fail blood.eval.Gap { what: "test BIR link refused" }
+    }
+}

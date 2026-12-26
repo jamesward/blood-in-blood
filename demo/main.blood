@@ -1,0 +1,32 @@
+/// demo seal SOURCES.pack LIBRARY.pack | demo run LIBRARY.pack PROGRAM.blood
+/// A program's questions come from standard output, and a line of standard input answers each.
+namespace demo;
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemStdio } {
+        try { go(std.os.args())?; 0u8 } catch {
+            inblood.Wrong { text } => { std.sys.Stdio.eprintln(text); 10u8 }
+            inblood.Broken { at } => { std.sys.Stdio.eprintln("inblood is broken: $at"); 1u8 }
+            _ => { std.sys.Stdio.eprintln("can't read or write a file"); 1u8 }
+        }
+    }
+}
+
+fn go(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { inblood.Wrong, inblood.Broken, std.sys.IoError, std.Malformed, std.io.TooLong } {
+    if args.len() == 3 && args[0] == "seal" {
+        let sources = [(path.clone(), std.text.from_utf8_lossy(bytes)) for (path, bytes) in inblood.unpack(std.sys.Fs.read(args[1])?)?]
+        std.sys.Fs.write(args[2], inblood.seal(sources)?.packed())?
+        return
+    }
+    if args.len() != 3 { fail inblood.Wrong { text: "demo seal SOURCES.pack LIBRARY.pack | demo run LIBRARY.pack PROGRAM.blood" } }
+    let lib = inblood.Library.of(std.sys.Fs.read(args[1])?)?
+    let program = inblood.Program { packages: [inblood.Package { name: "main", source: std.sys.Fs.read_text(args[2])?, deps: ["host"] }] }
+    let run = inblood.check(lib, program)?.start(inblood.Limits {})
+    let lines = std.io.StdinLineReader.new(.{})
+    loop {
+        match run.go()? {
+            .Done(text) => { std.sys.Stdio.write_out("$text\n")?; return }
+            .Asks(question) => { std.sys.Stdio.write_out("? $question\n")?; run.answer(lines.next_line()? ?? "") }
+        }
+    }
+}

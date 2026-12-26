@@ -1,0 +1,146 @@
+/// Checks a program that nobody trusts.
+namespace inblood;
+
+/// One package of the program: a file of source, and the packages that it may use. `host` is
+/// there for those that name it, to ask the host with `host.ask`. No package has a capability, so
+/// none reaches files, the network, C or raw memory.
+pub struct Package { name: str, source: str, deps: Vec<str> = [] }
+
+pub struct Program {
+    packages: Vec<Package>
+    /// A function that takes nothing and returns a `str`, and the package that it's in.
+    entry_package: str = "main"
+    entry: str = "main.run"
+}
+
+/// What the program did wrong, for its author.
+pub struct Wrong { text: str }
+
+/// A program that may run.
+pub struct Checked {
+    priv sources: Vec<(str, str)>
+    priv module: compiler.BirModule
+    priv sites: blood.drive.ImportSites
+    priv names: Map<str, blood_core.DefName>
+}
+
+priv fn user_package(name: str, deps: Vec<str>) -> blood.PkgMeta {
+    blood.PkgMeta {
+        id: blood.PackageId.of_root(name), trust: .User, allow_ffi: false, is_root: true,
+        is_external: false, caps: 0u32, test_caps: 0u32, root: name.clone(), entry: "", name: name.clone(), deps: deps.clone(),
+    }
+}
+
+priv fn source_unit(name: str, source: str) -> blood.ingest.DeltaOp {
+    .Upsert { unit: blood.ingest.SourceUnit { path: "$name/$name.blood", batch: name.clone(), text: source.clone() } }
+}
+
+/// Checks the program: names, types, capabilities. Runs none of it but its constants, which have a
+/// limit of their own.
+pub fn check(lib: Library, program: Program) -> Checked fails { Wrong, Broken } {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
+        try {
+            std.sys.Fs.make_dir_all(LIB)?
+            for (name, bytes) in lib.files { std.sys.Fs.write("$LIB/$name", bytes.clone())? }
+            link(program)?
+        } catch {
+            Wrong { text } => fail Wrong { text }
+            Broken { at } => fail Broken { at }
+            blood.drive.CloseFault.Check { fault } => fail Wrong { text: "${fault.item}: ${blood.drive_core.render_why_human(fault.why)}" }
+            blood.drive.CloseFault.MissingRuntime { missing } => fail Broken { at: "runtime ${missing.len()}" }
+            blood.drive.CloseFault.BodyGap { item, reason } => fail Broken { at: "$item: $reason" }
+            blood.eval.Gap { what } => fail Broken { at: what }
+            _ => fail Broken { at: "check" }
+        }
+    }
+}
+
+priv fn link(program: Program) -> Checked needs { std.sys.Fs, std.sys.Process } fails { Wrong, std.sys.IoError, blood.store_v2.DiskFault, blood.query.QueryFault, blood.drive.CloseFault, Broken, blood.eval.Gap } {
+    let (overlay, table) = blood.drive.open_genesis(LIB, KEY, false, blood.drive_core.mem_files()) ?? fail Broken { at: "genesis" }
+    std.sys.Fs.remove_tree("/run") ?? ()
+    std.sys.Fs.make_dir_all("/run/cache")?
+    let cuts = blood.store_v2.Cuts {}
+    blood.store_v2.initialize("/run/store", blood.query.IMAGE_WRITER, blood.query.IMAGE_BRANCH, mut cuts)?
+    let owner = blood.store_v2.recover_tip("/run/store")?
+    let std_meta = std_meta_of()
+    let pkgs: Vec<blood.PkgMeta> = [std_meta, user_package("host", [])]
+    let names: Map<blood.PackageId, str> = Map.new()
+    let ops: Vec<blood.ingest.DeltaOp> = [source_unit("host", HOST)]
+    for p in program.packages {
+        if p.name == "std" || p.name == "host" || pkgs.any({ m => m.name == p.name }) { fail Broken { at: "package ${p.name}" } }
+        pkgs.push(user_package(p.name, p.deps))
+        ops.push(source_unit(p.name, p.source))
+    }
+    for meta in pkgs { names.insert(meta.id, if meta.trust is .Std { "std" } else { meta.name.clone() }) }
+    let delta = blood.ingest.IngestDelta { pkgs: pkgs.clone(), ops }
+    let registry: Vec<blood.drive.V2Decl> = []
+    let sites = blood.drive.ImportSites {}
+    let index = blood.query.MethodIndex { library: move table.methods }
+    let edits = try {
+        blood.drive.import_query_batch(mut owner, blood.drive.QueryStd {}, delta, .WhenClean, [], 1, names.clone(), mut registry, mut sites, mut index, .Some(move table.names))?
+    } catch {
+        blood.drive.ImportFault.Rejected(all) => fail Wrong { text: blood.drive.qv2_import_text(.Rejected(all), delta, .Compact) }
+        blood.drive.ImportFault.Duplicate(name) => fail Wrong { text: blood.drive.qv2_import_text(.Duplicate(name), delta, .Compact) }
+        blood.drive.ImportFault.Query(qf) => fail qf
+        blood.drive.ImportFault.Malformed(_) => fail blood.query.QueryFault.Invalid
+    }
+    only_deps(program, edits)?
+    let _ = blood.query.ingest_mounted(mut owner, move edits, move overlay.prefix)?
+    let catalog = owner.admit_catalog()?
+    let known = Map.new<str, blood_core.DefName>()
+    let found: Option<blood_core.DefId> = .None
+    for entry in catalog {
+        let full = blood.ingest.vis_label(blood.declared_join(entry.name.ns.clone(), entry.name.label.clone()))
+        // By package too: another may have a namespace of the same name.
+        if entry.name.pkg == program.entry_package && full == program.entry { found = .Some(entry.id) }
+        if entry.name.pkg != "std" { known.insert("${entry.name.pkg}:$full", entry.name.clone()) }
+    }
+    let id = found ?? fail Wrong { text: "There's no `${program.entry}` in the package `${program.entry_package}`." }
+    let prod = blood.query.member_product(id, .Link)
+    let target = blood.drive.qv2_runtime(mut owner, registry, blood.query.CloseTarget { triple: blood.drive_core.host_target_triple(), runtime: move table.summary.runtime })
+    let req = evidence_request()
+    req.cache_dir = "/run/cache"
+    req.checkout = .None
+    req.upstream = .Some(KEY)
+    req.scope = .Roots([prod])
+    req.index = .Selection
+    req.workers = 1
+    req.mode = .Incremental
+    req.copy_answers = false
+    req.parameters.insert(blood.query.close_target_key(), blood_core.packed(target))
+    for meta in pkgs {
+        if names.get_cloned(meta.id) is .Some(pname) {
+            if meta.trust is .Std && !req.durable.contains(pname) { req.durable.push(pname.clone()) }
+            req.parameters.insert(blood.query.pkg_meta_key(pname), blood_core.packed(meta))
+        }
+    }
+    let cs = blood.query.QuerySession.check(move owner, req)?
+    defer cs.close()
+    if !cs.is_clean() {
+        let contexts = blood.drive.query_issue_contexts(mut cs, sites)
+        let messages = blood.drive.qv2_messages(cs.result.issues.view_of(), contexts) ?? fail Broken { at: "message" }
+        fail Wrong { text: std.text.join(messages, "\n") }
+    }
+    Checked { sources: [(p.name.clone(), p.source.clone()) for p in program.packages], module: link_test_main(cs.closed(prod)?)?, sites, names: known }
+}
+
+/// Refuses what refers to a package that its own doesn't name: the compiler doesn't mind. `slots`
+/// has each definition that the compiler bound a name to, however the source writes it.
+priv fn only_deps(program: Program, edits: Vec<blood_core.EditOp>) fails { Wrong, Broken } {
+    let names: Map<blood_core.DraftId, blood_core.DefName> = Map.new()
+    for e in edits {
+        // The store starts empty, so there's nothing but new definitions.
+        let .CreateDef { birth: .Fresh(tag), name, .. } = e else { fail Broken { at: "edit" } }
+        names.insert(tag, name.clone())
+    }
+    for e in edits {
+        let .CreateDef { name, body, .. } = e else { continue }
+        for slot in body.slots {
+            let .Local(tag) = slot else { continue }
+            let .Some(used) = names.get_cloned(tag) else { fail Broken { at: "slot" } }
+            if used.pkg == name.pkg || program.packages.any({ p => p.name == name.pkg && p.deps.contains(used.pkg) }) { continue }
+            let user = blood.declared_join(name.ns.clone(), name.label.clone())
+            fail Wrong { text: "`$user` uses `${blood.declared_join(used.ns.clone(), used.label.clone())}`, but `${used.pkg}` isn't in the `deps` of the package `${name.pkg}`." }
+        }
+    }
+}

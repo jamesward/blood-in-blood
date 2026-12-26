@@ -1,0 +1,167 @@
+/// Runs a checked program in the compiler's interpreter.
+namespace inblood;
+
+/// The package `host`. It reads bytes: the interpreter copies a whole string for `split` or `byte`.
+priv const HOST: str = "namespace host
+
+priv fn answers() -> str { \"\\u{1}answers\" }
+
+/// Asks the host. The answer to a question never changes while the program runs.
+pub fn host.ask(question: str) -> str {
+    let asked = \"\\u{1}ask $$question\"
+    let q = std.bytes.of_str(asked)
+    let known = answers()
+    let all = std.bytes.of_str(known)
+    let at: u64 = 0
+    while at < all.len() {
+        let sizes: [u64; 2] = [0, 0]
+        for i in 0..2u64 {
+            while all[at] != ' ' { sizes[i] = sizes[i] * 10 + (all[at] - '0').to_u64(); at += 1 }
+            at += 1
+        }
+        let same = sizes[0] == q.len()
+        let k: u64 = 0
+        while same && k < q.len() { same = all[at + k] == q[k]; k += 1 }
+        at += sizes[0]
+        let end = at + sizes[1]
+        if same { return known[at..end].clone() }
+        at = end
+    }
+    unknown(asked)
+}
+
+priv fn unknown(question: str) -> str {
+    let size = question.len()
+    assert question == \"\"
+    \"$$size\"
+}
+"
+
+/// In front of a question, as `host.ask` writes it.
+priv const ASKED: str = "\u{1}ask "
+priv const ANSWERS: str = "\u{1}answers"
+
+pub struct Limits {
+    /// In all, with every time that the program starts over for an answer.
+    steps: u64 = 400_000_000
+    pieces: u64 = 20_000_000
+    bytes: u64 = 268_435_456
+}
+
+pub enum Outcome {
+    /// What the entry returned.
+    Done(str)
+    /// The program asks the host. `Run.answer`, then `Run.go` again.
+    Asks(str)
+}
+
+pub struct Run { priv checked: Checked, priv limits: Limits, priv left: u64, priv answers: str, priv asked: Option<str> }
+
+pub fn Checked.start(checked: Checked, limits: Limits) -> Run {
+    Run { checked: checked.clone(), limits: limits.clone(), left: limits.steps, answers: "", asked: .None }
+}
+
+/// Answers the question that `go` came back with.
+pub fn Run.answer(mut run: Run, answer: str) {
+    if run.asked is .Some(q) { run.answers.push("${ASKED.len() + q.len()} ${answer.len()} $ASKED$q$answer") }
+    run.asked = .None
+}
+
+/// Runs the program from its start to its end or to a question without an answer.
+pub fn Run.go(mut run: Run) -> Outcome fails { Wrong, Broken } {
+    let m = run.checked.module.clone()
+    put_answers(mut m, run.answers)?
+    let heap = blood.eval.heap_new()
+    let how = blood.eval.EvalRun { budget: blood.eval.Budget { max_steps: run.left, max_allocs: run.limits.pieces, max_bytes: run.limits.bytes } }
+    let seen = blood.eval.TraceCapture { keep_frames: true }
+    let index = blood.eval.eval_callees(m)
+    try {
+        match blood.eval.eval_run_traced(m, index, m.entry, [], mut heap, how, mut seen)?.value {
+            blood.eval.Val.Str { s, .. } => Outcome.Done(s)
+            _ => fail Wrong { text: "The entry must return a `str`." }
+        }
+    } catch {
+        blood.eval.Trap { kind, steps, .. } => {
+            if question(m, seen) is .Some(q) {
+                run.left = if steps < run.left { run.left - steps } else { 1 }
+                run.asked = .Some(q.clone())
+                return .Asks(q)
+            }
+            fail Wrong { text: failure(run, m, seen, kind) }
+        }
+        blood.eval.Gap { what } => {
+            if what.contains("byte cap") || what.contains("alloc") { fail Wrong { text: "The program used too much memory." } }
+            fail Wrong { text: "The program does what the interpreter can't: $what" }
+        }
+        Wrong { text } => fail Wrong { text }
+    }
+}
+
+/// `host` has a string where the answers go. A program that never asks is linked without it.
+priv fn put_answers(mut m: compiler.BirModule, answers: str) fails { Broken } {
+    let put = false
+    for f in 0..m.functions.len() {
+        for b in 0..m.functions[f].function.blocks.len() {
+            for i in 0..m.functions[f].function.blocks[b].insts.len() {
+                if m.functions[f].function.blocks[b].insts[i].op is .StrConst { dst, value } && value == ANSWERS {
+                    m.functions[f].function.blocks[b].insts[i].op = .StrConst { dst, value: answers.clone() }
+                    put = true
+                }
+            }
+        }
+    }
+    if !put && answers != "" { fail Broken { at: "answers" } }
+}
+
+priv fn name_of(m: compiler.BirModule, func: u32) -> str {
+    if func.to_u64() >= m.functions.len() { return "" }
+    let def = m.functions[func.to_u64()].def
+    for row in m.names {
+        if row.def == def {
+            if compiler.symbol_wire_label(row.name) is .Some(label) && label != "" { return label.clone() }
+            if !row.name.starts_with(compiler.SYM_PREFIX) { return row.name.clone() }
+        }
+    }
+    ""
+}
+
+/// What a program that stopped in `host`'s `unknown` wants to know.
+priv fn question(m: compiler.BirModule, seen: blood.eval.TraceCapture) -> Option<str> {
+    if seen.frames.is_empty() || name_of(m, seen.frames[0].func) != "host:host.unknown" { return .None }
+    for slot in seen.frames[0].slots {
+        if slot.value.starts_with(ASKED) { return .Some(slot.value[ASKED.len()..slot.value.len()].clone()) }
+    }
+    .None
+}
+
+/// What went wrong, and each place on the way there with its line.
+priv fn failure(run: Run, m: compiler.BirModule, seen: blood.eval.TraceCapture, kind: compiler.BirTrapKind) -> str {
+    match kind {
+        .StepBudgetExceeded => return "The program ran for more than ${run.limits.steps} steps. Look for a loop that never ends."
+        .HostDepthLimit => return "The program ran out of stack. Look for a function that calls itself without end."
+        .HeapBudgetExceeded | .HostMemoryLimit | .ArenaOutOfMemory => return "The program used too much memory."
+        _ => ()
+    }
+    let text = "The program failed: ${compiler.trap_name(kind)}"
+    for frame in seen.frames {
+        let .Some(def) = run.checked.names.get_cloned(name_of(m, frame.func)) else { continue }
+        let .Some(place) = run.checked.sites.context(def) else { continue }
+        text.push("\nin ${blood.declared_join(def.ns.clone(), def.label.clone())}")
+        if blood.diag.resolve_store_site(place, .Expr { id: frame.origin }) is .Some(at) {
+            text.push(" at ${blood.diag.format_resolved_location(at)}")
+            for (name, source) in run.checked.sources {
+                let lines = source.split("\n")
+                if name == def.pkg && at.loc.line >= 1 && at.loc.line <= lines.len() { text.push("\n${at.loc.line} | ${lines[at.loc.line - 1]}") }
+            }
+        } else {
+            // A broken `requires` has no line in the function that has it: its own text says it.
+            let parts = place.item_text.split("fn ")
+            if parts.len() > 1 { text.push("\nfn ${parts[1].split("{")[0].trim()}") }
+        }
+        // Structures and lists have nothing to show here.
+        for slot in frame.slots {
+            if slot.value != "()" && !slot.value.ends_with(" fields}") && !slot.value.starts_with("str(") { text.push("\n    ${slot.name} = ${slot.value}") }
+        }
+    }
+    text
+}

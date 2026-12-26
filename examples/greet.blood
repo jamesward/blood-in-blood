@@ -1,0 +1,9 @@
+namespace main
+
+pub fn main.run() -> str {
+    let name = host.ask("name")
+    let times = std.num.parse_u64(host.ask("times")) ?? 1
+    let out = ""
+    for _ in 0..times { out.push("Hello, $name! ") }
+    out.trim()
+}

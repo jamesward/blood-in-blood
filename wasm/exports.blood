@@ -1,0 +1,73 @@
+/// `inblood` for a WebAssembly host: js/inblood.mjs is one.
+namespace wasm;
+
+priv struct Desk { lib: inblood.Library, program: inblood.Program, run: Option<inblood.Run>, text: str }
+
+/// 0 when the library is none.
+@export("inblood_open")
+pub fn inblood_open(library: [u8]) -> u64 {
+    let lib = inblood.Library.of(library) ?? return 0
+    std.hot.box_new<Desk>(Desk { lib, program: inblood.Program { packages: [] }, run: .None, text: "" })
+}
+
+/// Takes a program, and forgets the one before: for each package its name and those it may
+/// use, with spaces between, then its source, packed as `inblood.pack` does.
+@export("inblood_start")
+pub fn inblood_start(handle: u64, program: [u8]) -> bool {
+    let .Some(d) = std.hot.try_box_take<Desk>(handle) else { return false }
+    defer { std.hot.box_put<Desk>(handle, move d) }
+    let packages: Vec<inblood.Package> = []
+    for (head, source) in inblood.unpack(program) ?? return false {
+        let words = head.split(" ")
+        packages.push(inblood.Package { name: words[0].clone(), source: std.text.from_utf8_lossy(source), deps: [words[i].clone() for i in 1..words.len()] })
+    }
+    d.program = inblood.Program { packages }
+    d.run = .None
+    true
+}
+
+/// 0: checked, call it again. 1: done, 2: the program is wrong, 3: it asks, 4: this library is
+/// broken. `inblood_read` has the text of each.
+@export("inblood_step")
+pub fn inblood_step(handle: u64) -> u32 {
+    let .Some(d) = std.hot.try_box_take<Desk>(handle) else { return 4 }
+    defer { std.hot.box_put<Desk>(handle, move d) }
+    try {
+        let taken = std.mem.replace(mut d.run, .None)
+        let .Some(run) = move taken else {
+            d.run = .Some(inblood.check(d.lib, d.program)?.start(inblood.Limits {}))
+            return 0
+        }
+        let (code, text): (u32, str) = match run.go()? { .Done(s) => (1, s), .Asks(q) => (3, q) }
+        d.run = .Some(run)
+        d.text = text
+        code
+    } catch {
+        inblood.Wrong { text } => { d.text = text; 2 }
+        inblood.Broken { at } => { d.text = at; 4 }
+    }
+}
+
+@export("inblood_answer")
+pub fn inblood_answer(handle: u64, answer: [u8]) {
+    let .Some(d) = std.hot.try_box_take<Desk>(handle) else { return }
+    defer { std.hot.box_put<Desk>(handle, move d) }
+    let taken = std.mem.replace(mut d.run, .None)
+    let .Some(run) = move taken else { return }
+    run.answer(std.text.from_utf8_lossy(answer))
+    d.run = .Some(run)
+}
+
+priv fn copy(from: [u8], at: u64, mut out: [u8]) -> u32 {
+    if at >= from.len() { return 0 }
+    let n = std.num.min(out.len(), from.len() - at)
+    for i in 0..n { out[i] = from[at + i] }
+    n.to_u32()
+}
+
+@export("inblood_read")
+pub fn inblood_read(handle: u64, at: u64, mut out: [u8]) -> u32 {
+    let .Some(d) = std.hot.try_box_take<Desk>(handle) else { return 0 }
+    defer { std.hot.box_put<Desk>(handle, move d) }
+    copy(std.bytes.of_str(d.text).view_of(), at, mut out)
+}

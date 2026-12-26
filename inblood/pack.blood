@@ -1,0 +1,38 @@
+namespace inblood;
+
+/// A file with names and contents one after the other: each has its length in front, as 4 bytes.
+pub fn unpack(packed: [u8]) -> Vec<(str, Vec<u8>)> fails { Broken } {
+    let out: Vec<(str, Vec<u8>)> = []
+    let at: u64 = 0
+    while at < packed.len() {
+        let name = piece(packed, mut at)?
+        let bytes = piece(packed, mut at)?
+        out.push((std.text.from_utf8_lossy(name), bytes))
+    }
+    out
+}
+
+priv fn piece(packed: [u8], mut at: u64) -> Vec<u8> fails { Broken } {
+    if at + 4 > packed.len() { fail Broken { at: "pack" } }
+    let n: u64 = 0
+    for k in 0..4 { n = n * 256 + packed[at + 3 - k].to_u64() }
+    at += 4
+    if at + n > packed.len() { fail Broken { at: "pack" } }
+    let out: Vec<u8> = []
+    for i in at..at + n { out.push(packed[i]) }
+    at += n
+    out
+}
+
+pub fn pack(files: Vec<(str, Vec<u8>)>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for (name, bytes) in files {
+        for part in [std.bytes.of_str(name), bytes.clone()] {
+            let n = part.len()
+            for _ in 0..4 { out.push((n % 256).to_u8()); n = n / 256 }
+            for b in part { out.push(b) }
+        }
+    }
+    out
+}
+

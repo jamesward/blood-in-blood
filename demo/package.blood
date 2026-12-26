@@ -1,0 +1,7 @@
+Package {
+    name: "demo"
+    src: "."
+    entry: "demo.main"
+    deps: [Dep { name: "inblood", caps: [.Net] }]
+    caps: [.Net, .Fs, .Env, .Stdio]
+}

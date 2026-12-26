@@ -1,0 +1,59 @@
+/// The standard library is sealed once, into files that every program starts from. After `vnt_k2_*`
+/// in the compiler's tests (MIT, Anomaly).
+namespace inblood;
+
+/// This library, or its files, are at fault.
+pub struct Broken { at: str }
+priv const LIB: str = "/lib"
+priv const KEY: blood_core.ContentDigest = blood_core.ContentDigest { a: 11, b: 12, c: 13, d: 14 }
+
+priv fn std_meta_of() -> blood.PkgMeta {
+    blood.PkgMeta {
+        id: blood.PackageId.of_root("std"), trust: .Std, allow_ffi: false, is_root: true,
+        is_external: false, caps: blood.Cap.Unsafe.bit(), test_caps: blood.Cap.Unsafe.bit(),
+        root: "std", entry: "",
+    }
+}
+
+/// Checks nothing yet: reads the library's files into the sealed form that a run mounts.
+priv fn load_library(files: Vec<(str, str)>) needs { std.sys.Fs, std.sys.Process } fails { Broken } {
+    std.sys.Fs.make_dir_all("/work") ?? fail Broken { at: "folder" }
+    std.sys.Fs.make_dir_all(LIB) ?? fail Broken { at: "folder" }
+    let .Ok(owner) = blood.drive.qv2_open_writer("/work/k2", blood.query.K2_WRITER, "library") else { fail Broken { at: "writer" } }
+    let std_meta = std_meta_of()
+    let names = Map.new<blood.PackageId, str>()
+    names.insert(std_meta.id, "std")
+    let ops: Vec<blood.ingest.DeltaOp> = Vec.with_capacity(files.len())
+    for (path, text) in files {
+        ops.push(.Upsert { unit: blood.ingest.SourceUnit { path: path.clone(), batch: "std", text: text.clone() } })
+    }
+    let delta = blood.ingest.IngestDelta { pkgs: [std_meta], ops }
+    let index = blood.query.MethodIndex {}
+    let sites = blood.drive.ImportSites {}
+    let decls: Vec<blood.drive.V2Decl> = []
+    let edits = blood.drive.import_query_batch(mut owner, blood.drive.QueryStd {}, delta, .WhenClean, [], 1, names, mut decls, mut sites, mut index, .None) ?? fail Broken { at: "library" }
+    let _ = blood.query.ingest_k2(mut owner, move edits) ?? fail Broken { at: "library" }
+    let packed_names = blood.drive.std_names(mut owner, LIB, decls, index, sites) ?? fail Broken { at: "library" }
+    std.sys.Fs.write("$LIB/std.names", packed_names) ?? fail Broken { at: "library" }
+    owner.save_genesis(LIB, KEY, blood.query.LIBRARY_WRITER, blood_core.digest(blood.drive.STD_NAMES_DOMAIN, packed_names)) ?? fail Broken { at: "library" }
+    ()
+}
+
+/// The sealed standard library, as files.
+pub struct Library { files: Vec<(str, Vec<u8>)> }
+
+/// Seals the library's sources, each with its path. Slow, and needed once for a compiler.
+pub fn seal(files: Vec<(str, str)>) -> Library fails { Broken } {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
+        load_library(files)?
+        let out: Vec<(str, Vec<u8>)> = []
+        let entries = std.sys.Fs.list(LIB) ?? fail Broken { at: "list" }
+        for e in entries {
+            out.push((e.name.clone(), std.sys.Fs.read("$LIB/${e.name}") ?? fail Broken { at: "read ${e.name}" }))
+        }
+        Library { files: out }
+    }
+}
+
+pub fn Library.of(packed: [u8]) -> Library fails { Broken } { Library { files: unpack(packed)? } }
+pub fn Library.packed(lib: Library) -> Vec<u8> { pack(lib.files) }
