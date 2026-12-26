@@ -57,6 +57,22 @@ test('a package asks only through one that it names', async () => {
   await wrong(spend('host.ask("x")', ['purse']), "`host` isn't in the `deps` of the package `main`")
 })
 
+test("a package can't read the answers that another one got", async () => {
+  for (const mark of ['answers', 'known', 'texts']) {
+    const said = await run(spend(`let a = purse.ask()\n"$a \\u{1}${mark}"`, ['purse']), () => 'secret')
+    assert.equal(said, `secret \u0001${mark}`)
+    assert.equal(await run(spend(`let a = purse.ask()\nlet m = "\\u{1}${mark}"\nif m.contains("secret") { "leaked" } else { "kept" }`, ['purse']), () => 'secret'), 'kept')
+  }
+})
+
+test('takes big answers, many answers, and empty ones', async () => {
+  const asked = []
+  const answer = (q) => { asked.push(q); return q === 'big' ? '7'.repeat(3_000_000) : q === 'none' ? '' : `<${q}>` }
+  const said = await run(body('let a = host.ask("none")\nlet b = host.ask("big")\nlet out = "${a.len()} ${b.len()}"\nfor i in 0..5u64 { out.push(host.ask("$i é")) }\n"$out${host.ask("none")}${host.ask("3 é")}"'), answer)
+  assert.equal(said, '0 3000000<0 é><1 é><2 é><3 é><4 é><3 é>')
+  assert.equal(asked.length, 7)
+})
+
 for (const [how, lines, more, why = "isn't in the `deps` of the package `main`"] of [
   ['a call', '"${purse.penny().count()}"'],
   ['a constant', '"${purse.RICH}"'],

@@ -1,18 +1,21 @@
 /// Runs a checked program in the compiler's interpreter.
 namespace inblood;
 
-/// The package `host`. It reads bytes: the interpreter copies a whole string for `split` or `byte`.
+/// The package `host`. The interpreter needs many times a string's size to read it by byte, so that's
+/// done with `known`, which has the questions, and never with `texts`, which has the answers.
 priv const HOST: str = "namespace host
 
-priv fn answers() -> str { \"\\u{1}answers\" }
+priv fn known() -> str { \"\\u{1}known\" }
+priv fn texts() -> str { \"\\u{1}texts\" }
 
 /// Asks the host. The answer to a question never changes while the program runs.
 pub fn host.ask(question: str) -> str {
     let asked = \"\\u{1}ask $$question\"
     let q = std.bytes.of_str(asked)
-    let known = answers()
-    let all = std.bytes.of_str(known)
+    let questions = known()
+    let all = std.bytes.of_str(questions)
     let at: u64 = 0
+    let from: u64 = 0
     while at < all.len() {
         let sizes: [u64; 2] = [0, 0]
         for i in 0..2u64 {
@@ -23,9 +26,11 @@ pub fn host.ask(question: str) -> str {
         let k: u64 = 0
         while same && k < q.len() { same = all[at + k] == q[k]; k += 1 }
         at += sizes[0]
-        let end = at + sizes[1]
-        if same { return known[at..end].clone() }
-        at = end
+        if same {
+            let answers = texts()
+            return answers[from..from + sizes[1]].clone()
+        }
+        from += sizes[1]
     }
     unknown(asked)
 }
@@ -39,7 +44,8 @@ priv fn unknown(question: str) -> str {
 
 /// In front of a question, as `host.ask` writes it.
 priv const ASKED: str = "\u{1}ask "
-priv const ANSWERS: str = "\u{1}answers"
+priv const KNOWN: str = "\u{1}known"
+priv const TEXTS: str = "\u{1}texts"
 
 pub struct Limits {
     /// In all, with every time that the program starts over for an answer.
@@ -55,22 +61,25 @@ pub enum Outcome {
     Asks(str)
 }
 
-pub struct Run { priv checked: Checked, priv limits: Limits, priv left: u64, priv answers: str, priv asked: Option<str> }
+pub struct Run { priv checked: Checked, priv limits: Limits, priv left: u64, priv known: str, priv texts: str, priv asked: Option<str> }
 
 pub fn Checked.start(checked: Checked, limits: Limits) -> Run {
-    Run { checked: checked.clone(), limits: limits.clone(), left: limits.steps, answers: "", asked: .None }
+    Run { checked: checked.clone(), limits: limits.clone(), left: limits.steps, known: "", texts: "", asked: .None }
 }
 
 /// Answers the question that `go` came back with.
 pub fn Run.answer(mut run: Run, answer: str) {
-    if run.asked is .Some(q) { run.answers.push("${ASKED.len() + q.len()} ${answer.len()} $ASKED$q$answer") }
+    if run.asked is .Some(q) {
+        run.known.push("${ASKED.len() + q.len()} ${answer.len()} $ASKED$q")
+        run.texts.push(answer)
+    }
     run.asked = .None
 }
 
 /// Runs the program from its start to its end or to a question without an answer.
 pub fn Run.go(mut run: Run) -> Outcome fails { Wrong, Broken } {
     let m = run.checked.module.clone()
-    put_answers(mut m, run.answers)?
+    put_answers(mut m, run.known, run.texts)?
     let heap = blood.eval.heap_new()
     let how = blood.eval.EvalRun { budget: blood.eval.Budget { max_steps: run.left, max_allocs: run.limits.pieces, max_bytes: run.limits.bytes } }
     let seen = blood.eval.TraceCapture { keep_frames: true }
@@ -97,20 +106,23 @@ pub fn Run.go(mut run: Run) -> Outcome fails { Wrong, Broken } {
     }
 }
 
-/// `host` has a string where the answers go. A program that never asks is linked without it.
-priv fn put_answers(mut m: compiler.BirModule, answers: str) fails { Broken } {
-    let put = false
+/// `host` has a string where the questions go, and one for their answers. A program that never asks
+/// is linked without them.
+priv fn put_answers(mut m: compiler.BirModule, known: str, texts: str) fails { Broken } {
+    let put: u64 = 0
     for f in 0..m.functions.len() {
         for b in 0..m.functions[f].function.blocks.len() {
             for i in 0..m.functions[f].function.blocks[b].insts.len() {
-                if m.functions[f].function.blocks[b].insts[i].op is .StrConst { dst, value } && value == ANSWERS {
-                    m.functions[f].function.blocks[b].insts[i].op = .StrConst { dst, value: answers.clone() }
-                    put = true
+                if m.functions[f].function.blocks[b].insts[i].op is .StrConst { dst, value } && (value == KNOWN || value == TEXTS) {
+                    // Another package may have the same text, to read what isn't its own.
+                    if name_of(m, f.to_u32()) != (if value == KNOWN { "host:host.known" } else { "host:host.texts" }) { continue }
+                    m.functions[f].function.blocks[b].insts[i].op = .StrConst { dst, value: if value == KNOWN { known.clone() } else { texts.clone() } }
+                    put += 1
                 }
             }
         }
     }
-    if !put && answers != "" { fail Broken { at: "answers" } }
+    if put < 2 && known != "" { fail Broken { at: "answers" } }
 }
 
 priv fn name_of(m: compiler.BirModule, func: u32) -> str {
