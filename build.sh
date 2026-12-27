@@ -1,9 +1,9 @@
 #!/bin/sh
 # Builds into work/: `demo`, library.pack and, unless NO_WASM is set, inblood.wasm. About 8 minutes.
-# Needs blood 0.0.24, git, python3 and 16 GB of memory, and for WebAssembly clang and wasm-ld 18.
+# Needs blood 0.0.25, git, python3 and 16 GB of memory, and for WebAssembly clang and wasm-ld 18.
 set -eu
 cd "$(dirname "$0")"; here=$PWD; mkdir -p work
-[ -d work/blood ] || git clone -q --depth 1 -b v0.0.24 https://github.com/anomalyco/blood work/blood
+[ -d work/blood ] || git clone -q --depth 1 -b v0.0.25 https://github.com/anomalyco/blood work/blood
 sh open.sh work/blood
 # The compiler is no package that others can depend on, so these are built inside its workspace.
 for p in inblood wasm demo; do rm -rf "work/blood/apps/$p"; cp -r "$p" work/blood/apps/; done
