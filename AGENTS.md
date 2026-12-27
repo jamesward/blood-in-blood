@@ -12,6 +12,10 @@ Follow the `zen-of-projects` Skill (its "Blood Projects" section); this file rec
 
 `NO_WASM=1 ./build.sh` leaves out the WebAssembly module. To only check: copy the packages into `work/blood/apps/`, and run `blood check inblood wasm demo` in `work/blood`.
 
+## Maintenance routine
+
+`.factory/MAINTENANCE.md`, run by a scheduled routine.
+
 ## Layout
 
 - `inblood/`: the library. `library.blood` seals the standard library, `check.blood` checks a program, `run.blood` runs it and has the source of the package `host`.

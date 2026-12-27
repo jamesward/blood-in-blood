@@ -24,7 +24,7 @@ It's an experiment. It has had no security review: read [What keeps a program in
 ./build.sh
 ```
 
-This needs Blood 0.0.23, git, Python 3, Clang and `wasm-ld-18`, and about 16 GB of memory. It takes about 8 minutes, and writes to `work/`:
+This needs Blood 0.0.24, git, Python 3, Clang and `wasm-ld-18`, and about 16 GB of memory. It takes about 8 minutes, and writes to `work/`:
 
 - `inblood.wasm`: the checker and the interpreter, for a WebAssembly host. It has no imports.
 - `library.pack`: Blood's standard library, already checked.
@@ -73,7 +73,7 @@ loop {
 
 A program can have several packages. Each reaches only the packages in its `deps`, and what's `priv` in one stays there. So you can write a package that turns your operations into questions, and give the untrusted package that one and not `host`.
 
-`inblood` checks `deps` itself: Blood 0.0.23 accepts a call to a package that isn't in them.
+`inblood` checks `deps` itself: Blood 0.0.24 accepts a call to a package that isn't in them.
 
 ## How asking works
 
@@ -95,7 +95,7 @@ The last one doesn't hold for the native library: there a bug in the compiler is
 
 ## Limits of this version
 
-- It's tied to Blood 0.0.23. `open.sh` makes three private functions of the compiler public and changes one line of its tracing.
+- It's tied to Blood 0.0.24. `open.sh` makes three private functions of the compiler public and changes one line of its tracing.
 - The entry returns a `str`, and questions and answers are `str`.
 - One file of source for each package.
 
