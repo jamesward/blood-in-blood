@@ -1,0 +1,8 @@
+namespace main
+
+/// Calls C. The checker refuses an `extern` in a package without the capability.
+extern service C { fn getpid() -> i32 = "getpid" }
+
+pub fn main.run() -> str {
+    provide { C } { "my process is ${C.getpid()}" }
+}

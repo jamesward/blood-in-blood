@@ -29,3 +29,23 @@ jobs:
       - run: node --test js/inblood.test.mjs
       - run: ENGINE=native node --test js/inblood.test.mjs
       - run: printf 'Zoë\n2\n' | work/demo run work/library.pack examples/greet.blood
+
+      # The demo page, published by the job below once this one passes on main.
+      - run: ./site.sh _site
+      - uses: actions/upload-pages-artifact@v5
+        if: github.event_name == 'push'
+
+  pages:
+    needs: test
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@v5

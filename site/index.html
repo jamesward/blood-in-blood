@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>blood-in-blood: run untrusted Blood in your browser</title>
+<meta name="description" content="Blood's own checker and interpreter, built to a WebAssembly module that imports nothing. Write a Blood program, run it in your browser, and try to get it out.">
+<link rel="canonical" href="https://jamesward.github.io/blood-in-blood/">
+<meta property="og:title" content="blood-in-blood">
+<meta property="og:description" content="Run Blood that you don't trust, in a WebAssembly module that imports nothing.">
+<meta name="theme-color" content="#140405">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+<link rel="modulepreload" href="app.mjs">
+</head>
+<body>
+<header>
+  <div class="masthead">
+    <svg class="drop" viewBox="0 0 32 44" aria-hidden="true"><path d="M16 1C16 1 2 19 2 29a14 14 0 0 0 28 0C30 19 16 1 16 1Z"/><path class="shine" d="M9 29a7 7 0 0 0 5 7" /></svg>
+    <div>
+      <h1>blood-in-blood</h1>
+      <p class="tagline">Run <a href="https://github.com/anomalyco/blood">Blood</a> that you don't trust, right here. Blood's own checker and interpreter, built to WebAssembly, sealed in a module that imports nothing.</p>
+    </div>
+  </div>
+  <svg class="drips" viewBox="0 0 1200 60" preserveAspectRatio="none" aria-hidden="true">
+    <path d="M0 0H1200V12H1151C1145 12 1145 16 1145 25A7.2 7.2 0 0 1 1131 25C1131 16 1131 12 1125 12H1064C1058 12 1058 16 1058 19A8.9 8.9 0 0 1 1040 19C1040 16 1040 12 1034 12H992C986 12 986 16 986 30A8.2 8.2 0 0 1 970 30C970 16 970 12 964 12H906C900 12 900 16 900 21A7.1 7.1 0 0 1 886 21C886 16 886 12 880 12H848C842 12 842 16 842 43A10.9 10.9 0 0 1 820 43C820 16 820 12 814 12H770C764 12 764 16 764 28A10.4 10.4 0 0 1 743 28C743 16 743 12 737 12H683C677 12 677 16 677 27A5.2 5.2 0 0 1 666 27C666 16 666 12 660 12H638C632 12 632 16 632 45A9.4 9.4 0 0 1 614 45C614 16 614 12 608 12H551C545 12 545 16 545 44A9.6 9.6 0 0 1 526 44C526 16 526 12 520 12H444C438 12 438 16 438 37A9.2 9.2 0 0 1 419 37C419 16 419 12 413 12H357C351 12 351 16 351 52A5.6 5.6 0 0 1 340 52C340 16 340 12 334 12H298C292 12 292 16 292 40A6.3 6.3 0 0 1 279 40C279 16 279 12 273 12H218C212 12 212 16 212 49A8.6 8.6 0 0 1 195 49C195 16 195 12 189 12H160C154 12 154 16 154 21A11.0 11.0 0 0 1 132 21C132 16 132 12 126 12H81C75 12 75 16 75 37A8.9 8.9 0 0 1 57 37C57 16 57 12 51 12H0Z"/>
+  </svg>
+</header>
+
+<main>
+  <section class="lab" aria-label="Playground">
+    <div class="pane editor-pane">
+      <div class="bar">
+        <label class="pick">Example
+          <select id="example"></select>
+        </label>
+        <div class="actions">
+          <button id="share" type="button" title="Copy a link to this program">Share</button>
+          <button id="stop" type="button" disabled>Stop</button>
+          <button id="run" type="button" class="primary" disabled title="Ctrl+Enter">Run</button>
+        </div>
+      </div>
+      <p id="about" class="about"></p>
+      <div id="tabs" class="tabs" role="tablist"></div>
+      <div class="editor">
+        <pre id="paint" aria-hidden="true"></pre>
+        <textarea id="source" spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="Blood source"></textarea>
+      </div>
+    </div>
+    <div class="pane output-pane">
+      <div class="bar">
+        <span class="heart" id="heart" aria-hidden="true">♥</span>
+        <span id="status" role="status">Drawing the module…</span>
+      </div>
+      <div id="output" class="output" aria-live="polite"></div>
+    </div>
+  </section>
+
+  <section class="facts" aria-label="What keeps a program in">
+    <div class="fact">
+      <h2>Nothing to import</h2>
+      <p>The module that runs your program asks its host for nothing: no files, network, clock or JavaScript. This one's imports, counted in your browser just now: <b id="imports">…</b>.</p>
+    </div>
+    <div class="fact">
+      <h2>No capabilities</h2>
+      <p>Blood's checker refuses a package that uses what it wasn't given, and a program's packages are given nothing. Each reaches only the packages in its <code>deps</code>.</p>
+    </div>
+    <div class="fact">
+      <h2>Only an interpreter</h2>
+      <p>The program runs as data in the compiler's interpreter. No machine code is made from it, and it stops at 400 million steps or 256 MB.</p>
+    </div>
+    <div class="fact">
+      <h2>One way out</h2>
+      <p><code>host.ask(question)</code> is all a program can do besides compute. You decide what a question means. Here, this page asks you.</p>
+    </div>
+  </section>
+  <p class="warning">This is an experiment, and has had no security review. The module is <span id="size">…</span>, with Blood's standard library already checked.</p>
+</main>
+
+<footer>
+  <a href="https://github.com/jamesward/blood-in-blood">Source on GitHub</a> · <a href="https://github.com/jamesward/blood-in-blood#what-keeps-a-program-in">What keeps a program in</a> · Apache 2.0
+</footer>
+<script type="module" src="app.mjs"></script>
+</body>
+</html>

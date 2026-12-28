@@ -1,0 +1,14 @@
+namespace bank
+
+/// A bag of blood. Only this package can fill one, or see inside.
+pub struct Bag { priv ml: u64, pub group: str }
+
+/// Draws blood from a donor, once the host says yes.
+pub fn bank.draw(donor: str, ml: u64) -> Option<Bag> {
+    let group = host.ask("blood type of $donor")
+    let ok = host.ask("may $donor give $ml ml? (yes or no)")
+    if ok.trim() != "yes" || ml > 500 { return .None }
+    .Some(Bag { ml, group })
+}
+
+pub fn bank.Bag.label(b: Bag) -> str { "${b.group}, ${b.ml} ml" }

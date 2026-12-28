@@ -1,0 +1,8 @@
+namespace main
+
+/// Doubles a string until there's no more memory. The interpreter counts what it allocates.
+pub fn main.run() -> str {
+    let s = "blood"
+    while true { s = "$s$s" }
+    s
+}

@@ -1,0 +1,50 @@
+namespace main
+
+priv const W: u64 = 48
+priv const H: u64 = 18
+
+/// One generation of Conway's Life, on a board whose edges meet.
+priv fn step(cells: Vec<bool>) -> Vec<bool> {
+    let next: Vec<bool> = Vec.filled(W * H, false)
+    for y in 0..H {
+        for x in 0..W {
+            let n: u64 = 0
+            for dy in 0..3u64 {
+                for dx in 0..3u64 {
+                    let yy = (y + H + dy - 1) % H
+                    let xx = (x + W + dx - 1) % W
+                    if (dx != 1 || dy != 1) && cells[yy * W + xx] { n += 1 }
+                }
+            }
+            next[y * W + x] = n == 3 || (n == 2 && cells[y * W + x])
+        }
+    }
+    next
+}
+
+priv fn draw(cells: Vec<bool>, mut out: str) {
+    for y in 0..H {
+        for x in 0..W {
+            out.push(if cells[y * W + x] { "●" } else { " " })
+        }
+        out.push("\n")
+    }
+}
+
+/// Blood cells that live by Conway's rules. The page plays each frame, which a \f ends.
+pub fn main.run() -> str {
+    let seed = std.num.parse_u64(host.ask("seed")) ?? 7
+    let cells: Vec<bool> = Vec.filled(W * H, false)
+    let r = seed % 2_147_483_648
+    for i in 0..W * H {
+        r = (r * 1_103_515_245 + 12_345) % 2_147_483_648
+        cells[i] = r % 3 == 0
+    }
+    let out = ""
+    for _ in 0..40u64 {
+        draw(cells, mut out)
+        out.push("\u{c}")
+        cells = step(cells)
+    }
+    out
+}
