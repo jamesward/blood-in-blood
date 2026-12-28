@@ -5,5 +5,5 @@ cd "$(dirname "$0")"
 out=${1:-work/site}
 rm -rf "$out"; mkdir -p "$out/examples"
 cp site/* "$out/"
-cp js/inblood.mjs work/inblood.wasm work/library.pack "$out/"
+cp js/inblood.mjs work/inblood.wasm work/library.pack work/stain.wasm "$out/"
 cp examples/*.blood "$out/examples/"

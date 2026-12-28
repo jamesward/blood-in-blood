@@ -213,10 +213,13 @@ const { examples } = await import('../site/examples.mjs')
 const sources = (example) => Object.fromEntries(Object.entries(example.packages).map(([name, { file, deps }]) =>
   [name, { source: readFileSync(at(`examples/${file}`), 'utf8'), deps }]))
 for (const example of examples) test(`the page's example: ${example.title}`, async () => {
-  const ask = (q) => { assert(q in (example.answers ?? {}), `nobody answers ${q}`); return example.answers[q] }
+  const ask = (q) => { assert(Object.hasOwn(example.answers ?? {}, q), `nobody answers ${q}`); return example.answers[q] }
   if (example.wrong) await wrong(sources(example), example.wrong)
   else assert((await run(sources(example), ask)).includes(example.says))
 })
+
+test("the page's highlighter imports nothing", { skip: native }, () =>
+  assert.deepEqual(WebAssembly.Module.imports(new WebAssembly.Module(readFileSync(at('work/stain.wasm')))), []))
 
 test("the blood bank's main can't forge a bag, or ask the host", async () => {
   const bank = examples.find((e) => e.id === 'bank')

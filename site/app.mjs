@@ -31,18 +31,28 @@ const start = async () => {
 }
 
 // --- Highlighting ---------------------------------------------------------------------------
-const KEYWORDS = new Set('namespace pub priv fn let struct enum trait impl for in while loop if else match return break continue provide needs fails fail try catch is mut move const extern service layer bundle test assert requires ensures type where true false linear view defer'.split(' '))
+// bloodstain, in a module of its own that imports nothing: Blood's own `syntax` package reads the code.
+// Until it has loaded, the code is shown without colours.
 const escape = (s) => s.replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c])
-const paint = (src) => src.replace(/(\/\/[^\n]*)|("(?:\\.|[^"\\])*"?)|('(?:\\.|[^'\\])')|(@\w+)|\b(\d[\d_]*(?:\.\d+)?(?:[iuf](?:8|16|32|64))?)\b|\b([A-Z]\w*)\b|\b([a-z_]\w*)\b|([&<>])/g,
-  (all, com, str, chr, at, num, ty, word, sym) =>
-    com ? `<span class="t-com">${escape(com)}</span>`
-      : str || chr ? `<span class="t-str">${escape(str || chr)}</span>`
-        : at ? `<span class="t-at">${at}</span>`
-          : num ? `<span class="t-num">${num}</span>`
-            : ty ? `<span class="t-ty">${ty}</span>`
-              : word ? (KEYWORDS.has(word) ? `<span class="t-kw">${word}</span>` : word)
-                : escape(sym))
-const repaint = () => { ui.paint.innerHTML = paint(ui.source.value) + '\n'; ui.paint.scrollTop = ui.source.scrollTop; ui.paint.scrollLeft = ui.source.scrollLeft }
+let stain = null
+const stained = (code) => {
+  const w = stain, data = new TextEncoder().encode(code), at = w.blood_alloc(data.length || 1, 16) >>> 0
+  new Uint8Array(w.memory.buffer, at, data.length).set(data)
+  const handle = w.stain_html(at, data.length)
+  w.blood_free(at, data.length || 1)
+  const size = 65536, buf = w.blood_alloc(size, 16) >>> 0, text = new TextDecoder()
+  let out = ''
+  for (let from = 0, n; (n = w.stain_read(handle, BigInt(from), buf, size)); from += n) out += text.decode(new Uint8Array(w.memory.buffer, buf, n), { stream: true })
+  w.stain_drop(handle)
+  w.blood_free(buf, size)
+  return out + text.decode()
+}
+const repaint = () => {
+  ui.paint.innerHTML = (stain ? stained(ui.source.value) : escape(ui.source.value)) + '\n'
+  ui.paint.scrollTop = ui.source.scrollTop
+  ui.paint.scrollLeft = ui.source.scrollLeft
+}
+WebAssembly.instantiateStreaming(fetch('stain.wasm'), {}).then(({ instance }) => { stain = instance.exports; repaint() }).catch(() => {})
 
 ui.source.addEventListener('input', () => { packages[shown].source = ui.source.value; repaint() })
 ui.source.addEventListener('scroll', () => { ui.paint.scrollTop = ui.source.scrollTop; ui.paint.scrollLeft = ui.source.scrollLeft })
@@ -103,7 +113,7 @@ const seconds = (ms) => `${(ms / 1000).toFixed(2)} s`
 const asked = (question) => new Promise((resolve) => {
   const row = el('form', 'answer')
   const input = el('input')
-  input.value = sample[question] ?? ''
+  input.value = Object.hasOwn(sample, question) ? sample[question] : ''
   input.setAttribute('aria-label', question)
   row.append(el('span', 'q', `? ${question}`), input, el('button', null, 'Answer'))
   row.onsubmit = (e) => {

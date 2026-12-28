@@ -1,0 +1,25 @@
+/// The exports of stain.wasm, which site/app.mjs calls.
+namespace stain
+
+/// The code as HTML, kept until `stain_drop`: a handle to read it with `stain_read`.
+@export("stain_html")
+pub fn stain_html(code: [u8]) -> u64 {
+    std.hot.box_new<str>(bloodstain.html(std.text.from_utf8_lossy(code)).into_str())
+}
+
+/// Copies the HTML from `at` into `out`, and says how many bytes. 0 at the end.
+@export("stain_read")
+pub fn stain_read(handle: u64, at: u64, mut out: [u8]) -> u32 {
+    let .Some(html) = std.hot.try_box_take<str>(handle) else { return 0 }
+    defer { std.hot.box_put<str>(handle, move html) }
+    let from = std.bytes.of_str(html)
+    if at >= from.len() { return 0 }
+    let n = std.num.min(out.len(), from.len() - at)
+    for i in 0..n { out[i] = from[at + i] }
+    n.to_u32()
+}
+
+@export("stain_drop")
+pub fn stain_drop(handle: u64) {
+    let _ = std.hot.try_box_take<str>(handle)
+}

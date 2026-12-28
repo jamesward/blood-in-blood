@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds into work/: `demo`, library.pack and, unless NO_WASM is set, inblood.wasm. About 8 minutes.
+# Builds into work/: `demo`, library.pack and, unless NO_WASM is set, inblood.wasm and stain.wasm. About 8 minutes.
 # With NATIVE set, also `native`, for Linux: about 4 minutes more.
 # Needs blood 0.0.25, git, python3 and 16 GB of memory, clang, and for WebAssembly wasm-ld 18.
 set -eu
@@ -21,4 +21,6 @@ fi
 [ -z "${NO_WASM:-}" ] || exit 0
 clang --target=wasm32-unknown-unknown -O2 -Wno-everything -fno-builtin -c "$here/wasm/stubs.c" -o "$here/work/stubs.o"
 printf '#!/bin/sh\nexec wasm-ld-18 "$@" "%s/work/stubs.o"\n' "$here" >"$here/work/ld.sh"; chmod +x "$here/work/ld.sh"
+# The demo page's highlighter: bloodstain, its own package, since it needs none of the compiler.
+(cd "$here/stain" && BLOOD_WASM_LD=wasm-ld-18 blood build stain --target wasm32-unknown-unknown --emit cdylib -o "$here/work/stain.wasm")
 BLOOD_WASM_LD="$here/work/ld.sh" blood build wasm --target wasm32-unknown-unknown --emit cdylib -o "$here/work/inblood.wasm"

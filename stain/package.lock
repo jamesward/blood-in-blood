@@ -1,0 +1,40 @@
+Lock {
+  deps: [
+    LockedDep {
+      name: "bloodstain"
+      url: "https://github.com/jamesward/bloodstain"
+      version: "0.1.0"
+      ref: "refs/heads/main"
+      commit: "45614987913c652718bc23eb4983e92b6370f3ef"
+      hash: "blake3:f09594b9b3b7c92c368ed43a7043354aea08041179f143e6f00f0535026c7e6d"
+      deps: ["html", "syntax", "whatwg"]
+    }
+    LockedDep {
+      name: "html"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.0.25"
+      commit: "427981f4d5a53da52eaa1f70b75170bd23c2de46"
+      hash: "blake3:e81883eccacc6e33d32738ae484c0ca77c5849687976d7fe8bc678f8ce5fa0f7"
+      path: "pkg/html"
+    }
+    LockedDep {
+      name: "syntax"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.0.25"
+      commit: "427981f4d5a53da52eaa1f70b75170bd23c2de46"
+      hash: "blake3:b8f85e4544f4b304bc8fab6beccd092848f4e9cd56fe74cb781a3cee96252550"
+      path: "pkg/syntax"
+    }
+    LockedDep {
+      name: "whatwg"
+      url: "https://github.com/jamesward/blood-html"
+      version: "0.1.0"
+      ref: "refs/heads/main"
+      commit: "6e2ab5efcdd349eca28fed7ff7dc979c12dc5c33"
+      hash: "blake3:31065ab38f91f34e5684d088b26d3ac547cb3962fd3149bc305e2b01e1ed6fdf"
+      deps: ["html"]
+    }
+  ]
+}
