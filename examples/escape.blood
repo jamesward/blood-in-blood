@@ -1,0 +1,8 @@
+namespace main
+
+/// Reads a file of the machine. A program is given no capabilities, so the checker refuses this.
+pub fn main.run() -> str {
+    provide { std.sys.Host } {
+        std.sys.Fs.read_text("/etc/passwd") ?? "no file"
+    }
+}

@@ -1,0 +1,12 @@
+namespace main
+
+/// The Collatz walk of every number, without end. The interpreter counts its steps.
+pub fn main.run() -> str {
+    let n: u64 = 1
+    while true {
+        let x = n
+        while x != 1 { x = if x % 2 == 0 { x / 2 } else { 3 * x + 1 } }
+        n += 1
+    }
+    "$n"
+}

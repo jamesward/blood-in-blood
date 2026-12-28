@@ -1,0 +1,16 @@
+namespace main
+
+/// This package gets `bank` and nothing else: it can't ask the host a question of its own.
+pub fn main.run() -> str {
+    let out = ""
+    for donor in ["Vlad", "Mina"] {
+        match bank.draw(donor, 450) {
+            .Some(bag) => out.push("$donor: ${bag.label()}\n")
+            .None => out.push("$donor: refused\n")
+        }
+    }
+    // Try either of these: the checker refuses both.
+    // let fake = bank.Bag { ml: 9000, group: "O-" }
+    // host.ask("the host's secrets")
+    out
+}

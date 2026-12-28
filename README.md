@@ -20,6 +20,8 @@ You decide what a question means: `name` here could read a database, or draw a s
 
 Inside are the front end of Blood's own compiler, which checks the source, and its interpreter, which runs it.
 
+**[Try it in your browser](https://jamesward.github.io/blood-in-blood/)**: write a program, run it, and try to get it out.
+
 **This is an experiment, and has had no security review.** Read [What keeps a program in](#what-keeps-a-program-in) before you rely on it.
 
 ## Three ways to run it

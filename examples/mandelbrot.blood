@@ -1,0 +1,26 @@
+namespace main
+
+/// The Mandelbrot set, in f64, one character a point.
+pub fn main.run() -> str {
+    let shades = " .:-=+*#%@"
+    let out = ""
+    for row in 0..24u64 {
+        for col in 0..72u64 {
+            let cr = col.to_f64() / 72.0 * 3.2 - 2.3
+            let ci = row.to_f64() / 24.0 * 2.4 - 1.2
+            let x: f64 = 0.0
+            let y: f64 = 0.0
+            let n: u64 = 0
+            while n < 50 && x * x + y * y < 4.0 {
+                let t = x * x - y * y + cr
+                y = 2.0 * x * y + ci
+                x = t
+                n += 1
+            }
+            let i = n * 9 / 50
+            out.push(shades[i..i + 1])
+        }
+        out.push("\n")
+    }
+    out
+}

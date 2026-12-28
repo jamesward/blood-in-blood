@@ -1,0 +1,66 @@
+namespace main
+
+@derive(Copy, Eq)
+priv enum Group { O, A, B, AB }
+
+@derive(Copy)
+priv struct Type { group: Group, positive: bool }
+
+priv fn Type.name(t: Type) -> str {
+    let g = match t.group { .O => "O", .A => "A", .B => "B", .AB => "AB" }
+    if t.positive { "$g+" } else { "$g-" }
+}
+
+/// A bit for each antigen on the red cells: A, B and RhD.
+priv fn Type.antigens(t: Type) -> u64 {
+    let g: u64 = match t.group { .O => 0, .A => 1, .B => 2, .AB => 3 }
+    if t.positive { g | 4 } else { g }
+}
+
+/// Red cells can go to someone who has every antigen that they carry.
+priv fn Type.gives_to(donor: Type, receiver: Type) -> bool {
+    donor.antigens() & ~receiver.antigens() == 0
+}
+
+priv fn all() -> Vec<Type> {
+    let out: Vec<Type> = []
+    for g in [Group.O, Group.A, Group.B, Group.AB] {
+        out.push(Type { group: g, positive: false })
+        out.push(Type { group: g, positive: true })
+    }
+    out
+}
+
+priv fn pad(s: str) -> str {
+    let out = s.clone()
+    while out.len() < 4 { out.push(" ") }
+    out
+}
+
+pub fn main.run() -> str {
+    let types = all()
+    let out = "donor → receiver\n     "
+    for r in types { out.push(pad(r.name())) }
+    out.push("\n")
+    for d in types {
+        out.push(pad(d.name()))
+        out.push(" ")
+        for r in types { out.push(if d.gives_to(r) { "●   " } else { "·   " }) }
+        out.push("\n")
+    }
+    let mine = host.ask("your blood type, like O- or AB+").trim()
+    for me in types {
+        if me.name() == mine {
+            let to: Vec<str> = []
+            let from: Vec<str> = []
+            for t in types {
+                if me.gives_to(t) { to.push(t.name()) }
+                if t.gives_to(me) { from.push(t.name()) }
+            }
+            out.push("\n$mine gives to ${std.text.join(to, " ")}\n$mine takes from ${std.text.join(from, " ")}")
+            return out
+        }
+    }
+    out.push("\nThere's no blood type \"$mine\".")
+    out
+}

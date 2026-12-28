@@ -1,4 +1,4 @@
-// node --test js/inblood.test.mjs   (after ./build.sh)
+// node --test js/inblood.test.mjs   (after ./build.sh). Also runs the examples of site/examples.mjs.
 // ENGINE=native node --test js/inblood.test.mjs   (after NATIVE=1 ./build.sh): the same of the native engine.
 import assert from 'node:assert/strict'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -206,4 +206,23 @@ test('a program that takes too long, or waits too long for an answer, is stopped
       assert.rejects(quick.run(body('host.ask("x")'), () => new Promise((done) => setTimeout(done, 7000, 'late'))), late),
     ])
   } finally { quick.close() }
+})
+
+// The demo page: each example says what the page says it does.
+const { examples } = await import('../site/examples.mjs')
+const sources = (example) => Object.fromEntries(Object.entries(example.packages).map(([name, { file, deps }]) =>
+  [name, { source: readFileSync(at(`examples/${file}`), 'utf8'), deps }]))
+for (const example of examples) test(`the page's example: ${example.title}`, async () => {
+  const ask = (q) => { assert(q in (example.answers ?? {}), `nobody answers ${q}`); return example.answers[q] }
+  if (example.wrong) await wrong(sources(example), example.wrong)
+  else assert((await run(sources(example), ask)).includes(example.says))
+})
+
+test("the blood bank's main can't forge a bag, or ask the host", async () => {
+  const bank = examples.find((e) => e.id === 'bank')
+  for (const [line, why] of [['// let fake', 'privacy_violation'], ['// host.ask', "`host` isn't in the `deps` of the package `main`"]]) {
+    const program = sources(bank)
+    program.main.source = program.main.source.replace(line, line.slice(3))
+    await wrong(program, why)
+  }
 })

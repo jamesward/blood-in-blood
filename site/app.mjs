@@ -1,0 +1,206 @@
+import { examples } from './examples.mjs'
+
+const $ = (id) => document.getElementById(id)
+const ui = { example: $('example'), about: $('about'), tabs: $('tabs'), source: $('source'), paint: $('paint'), run: $('run'), stop: $('stop'), share: $('share'), status: $('status'), output: $('output') }
+
+// What's on the page: for each package its source and deps, and which one is shown.
+let packages = {}, shown = 'main', sample = {}
+
+// The module is compiled once, and given to each worker. Stopping a program ends its worker.
+const loaded = (async () => {
+  const from = performance.now()
+  const [module, library] = await Promise.all([
+    WebAssembly.compileStreaming(fetch('inblood.wasm')),
+    fetch('library.pack').then((r) => r.arrayBuffer()).then((b) => new Uint8Array(b)),
+  ])
+  $('imports').textContent = WebAssembly.Module.imports(module).length || 'none'
+  return { module, library, ms: performance.now() - from }
+})()
+fetch('inblood.wasm', { method: 'HEAD' }).then((r) => { const n = Number(r.headers.get('content-length')); if (n) $('size').textContent = `${(n / 1e6).toFixed(1)} MB` }).catch(() => {})
+
+let worker = null, ready = null
+const start = async () => {
+  const { module, library } = await loaded
+  worker = new Worker('worker.mjs', { type: 'module' })
+  ready = new Promise((resolve, reject) => {
+    worker.onmessage = ({ data }) => data.type === 'ready' ? resolve(data.ms) : reject(new Error(data.text))
+    worker.onerror = (e) => reject(new Error(e.message || 'the worker failed to start'))
+  })
+  worker.postMessage({ type: 'init', module, library })
+  return ready
+}
+
+// --- Highlighting ---------------------------------------------------------------------------
+const KEYWORDS = new Set('namespace pub priv fn let struct enum trait impl for in while loop if else match return break continue provide needs fails fail try catch is mut move const extern service layer bundle test assert requires ensures type where true false linear view defer'.split(' '))
+const escape = (s) => s.replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c])
+const paint = (src) => src.replace(/(\/\/[^\n]*)|("(?:\\.|[^"\\])*"?)|('(?:\\.|[^'\\])')|(@\w+)|\b(\d[\d_]*(?:\.\d+)?(?:[iuf](?:8|16|32|64))?)\b|\b([A-Z]\w*)\b|\b([a-z_]\w*)\b|([&<>])/g,
+  (all, com, str, chr, at, num, ty, word, sym) =>
+    com ? `<span class="t-com">${escape(com)}</span>`
+      : str || chr ? `<span class="t-str">${escape(str || chr)}</span>`
+        : at ? `<span class="t-at">${at}</span>`
+          : num ? `<span class="t-num">${num}</span>`
+            : ty ? `<span class="t-ty">${ty}</span>`
+              : word ? (KEYWORDS.has(word) ? `<span class="t-kw">${word}</span>` : word)
+                : escape(sym))
+const repaint = () => { ui.paint.innerHTML = paint(ui.source.value) + '\n'; ui.paint.scrollTop = ui.source.scrollTop; ui.paint.scrollLeft = ui.source.scrollLeft }
+
+ui.source.addEventListener('input', () => { packages[shown].source = ui.source.value; repaint() })
+ui.source.addEventListener('scroll', () => { ui.paint.scrollTop = ui.source.scrollTop; ui.paint.scrollLeft = ui.source.scrollLeft })
+ui.source.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); ui.run.click() }
+  else if (e.key === 'Tab' && !e.shiftKey) { e.preventDefault(); document.execCommand('insertText', false, '    ') }
+})
+
+// --- Programs ---------------------------------------------------------------------------------
+const showTabs = () => {
+  const names = Object.keys(packages)
+  ui.tabs.replaceChildren(...(names.length < 2 ? [] : names.map((name) => {
+    const b = document.createElement('button')
+    b.type = 'button'
+    b.setAttribute('role', 'tab')
+    b.setAttribute('aria-selected', String(name === shown))
+    b.innerHTML = `${name}.blood <small>deps: ${packages[name].deps.join(', ') || 'none'}</small>`
+    b.onclick = () => { shown = name; showTabs() }
+    return b
+  })))
+  ui.source.value = packages[shown].source
+  repaint()
+}
+
+const choose = async (example) => {
+  ui.about.textContent = example.about
+  sample = example.answers ?? {}
+  const entries = await Promise.all(Object.entries(example.packages).map(async ([name, { file, deps }]) =>
+    [name, { source: await fetch(`examples/${file}`).then((r) => r.text()), deps }]))
+  packages = Object.fromEntries(entries)
+  shown = 'main'
+  showTabs()
+}
+
+for (const group of [...new Set(examples.map((e) => e.group))]) {
+  const g = document.createElement('optgroup')
+  g.label = group
+  for (const e of examples.filter((x) => x.group === group)) g.append(new Option(e.title, e.id))
+  ui.example.append(g)
+}
+ui.example.onchange = () => { history.replaceState(null, '', location.pathname); choose(examples.find((e) => e.id === ui.example.value)) }
+
+// A shared program is in the hash: base64url of its packages as JSON.
+const toHash = (p) => btoa(String.fromCharCode(...new TextEncoder().encode(JSON.stringify(p)))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+const fromHash = (h) => JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(h.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0))))
+ui.share.onclick = async () => {
+  const url = `${location.origin}${location.pathname}#${toHash(packages)}`
+  history.replaceState(null, '', url)
+  try { await navigator.clipboard.writeText(url); ui.share.textContent = 'Copied' } catch { ui.share.textContent = 'In the address bar' }
+  setTimeout(() => { ui.share.textContent = 'Share' }, 1800)
+}
+
+// --- Running -----------------------------------------------------------------------------------
+const status = (text, running = false) => { ui.status.textContent = text; document.body.classList.toggle('running', running) }
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e }
+const seconds = (ms) => `${(ms / 1000).toFixed(2)} s`
+
+const asked = (question) => new Promise((resolve) => {
+  const row = el('form', 'answer')
+  const input = el('input')
+  input.value = sample[question] ?? ''
+  input.setAttribute('aria-label', question)
+  row.append(el('span', 'q', `? ${question}`), input, el('button', null, 'Answer'))
+  row.onsubmit = (e) => {
+    e.preventDefault()
+    row.classList.add('given')
+    input.readOnly = true
+    row.querySelector('button').remove()
+    resolve(input.value)
+  }
+  ui.output.append(row)
+  input.focus()
+  input.select()
+  status('The program asks you a question.')
+})
+
+let frames = null
+const play = (all) => {
+  const pre = el('pre', 'art')
+  ui.output.append(pre)
+  let i = 0
+  const tick = () => { pre.textContent = all[i]; i = (i + 1) % all.length }
+  tick()
+  frames = setInterval(tick, 120)
+}
+
+const run = async () => {
+  clearInterval(frames)
+  ui.output.replaceChildren()
+  ui.run.disabled = true
+  ui.stop.disabled = false
+  status('Checking and running…', true)
+  const program = Object.fromEntries(Object.entries(packages).map(([name, { source, deps }]) => [name, { source, deps }]))
+  try {
+    const answer = await new Promise((resolve) => {
+      worker.onmessage = async ({ data }) => {
+        if (data.type === 'ask') {
+          const text = await asked(data.question)
+          status('Checking and running…', true)
+          worker.postMessage({ type: 'answer', text })
+        } else resolve(data)
+      }
+      worker.onerror = (e) => resolve({ type: 'broken', text: e.message || 'the worker failed' })
+      worker.postMessage({ type: 'run', packages: program })
+    })
+    if (answer.type === 'done') {
+      const all = answer.text.split('\f').filter((f) => f.length)
+      if (all.length > 1) play(all)
+      else ui.output.append(el('pre', /[@#%●]/.test(answer.text) && answer.text.includes('\n') ? 'said art' : 'said', answer.text))
+      status(`Done in ${seconds(answer.ms)}.`)
+    } else if (answer.type === 'wrong') {
+      const box = el('pre', 'wrong')
+      box.append(el('span', 'label', 'Wrong: the program is at fault'), answer.text)
+      ui.output.append(box)
+      status(`Refused in ${seconds(answer.ms)}.`)
+    } else {
+      const box = el('pre', 'broken')
+      box.append(el('span', 'label', 'Broken: a fault of inblood, or of this page'), answer.text)
+      ui.output.append(box)
+      status('Broken.')
+      worker.terminate()
+      await start()
+    }
+  } finally {
+    ui.run.disabled = false
+    ui.stop.disabled = true
+  }
+}
+
+ui.run.onclick = run
+ui.stop.onclick = async () => {
+  worker.terminate()
+  ui.output.append(el('p', 'note', 'Stopped. The worker that ran it is gone, and a new one takes its place.'))
+  ui.stop.disabled = true
+  status('Starting a new worker…', true)
+  const ms = await start()
+  ui.run.disabled = false
+  status(`Ready again in ${seconds(ms)}.`)
+}
+
+// --- Start ---------------------------------------------------------------------------------------
+if (location.hash.length > 1) {
+  try {
+    packages = fromHash(location.hash.slice(1))
+    if (!packages.main) throw new Error('no main')
+    ui.about.textContent = 'A shared program.'
+    ui.example.value = ''
+    showTabs()
+  } catch { await choose(examples[0]) }
+} else await choose(examples[0])
+
+try {
+  await loaded
+  status('Opening the library…', true)
+  const ms = await start()
+  const { ms: load } = await loaded
+  status(`Ready. Downloaded and compiled in ${seconds(load)}, library opened in ${seconds(ms)}.`)
+  ui.run.disabled = false
+} catch (e) {
+  status(`Couldn't start: ${e.message}`)
+}
