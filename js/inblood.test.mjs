@@ -117,6 +117,7 @@ test('stops what never ends', async () => {
   await wrong(body('let n: u64 = 0\nwhile n != 1 { n = (n + 2) % 1_000_000 }\n""'), 'never ends')
   await wrong(main('namespace main\nfn down(n: u64) -> u64 { if n == u64.MAX { 0 } else { down(n + 1) + 1 } }\npub fn main.run() -> str { "${down(0)}" }'), 'stack')
   await wrong(body('let v: Vec<Vec<u64>> = []\nwhile v.len() < 1_000_000 { v.push(Vec.filled(1_000_000, 7u64)) }\n""'), 'too much memory')
+  await wrong(body('let s = "x"\nwhile true { s = "$s$s" }\ns'), 'too much memory')
 })
 
 // The base of the native engine has `main` with `host`. What an edit leaves as it was isn't checked again.

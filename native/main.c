@@ -11,6 +11,7 @@
 
 bool native_serve(const uint8_t *library, size_t library_size, const uint8_t *base, size_t base_size);
 uint32_t blood_last_trap_code(void);
+const char *blood_last_trap_msg(void);
 void jail_say(uint32_t code, const char *text, size_t n);
 
 static uint8_t *file(const char *path, size_t *n) {
@@ -35,8 +36,14 @@ int main(int count, char **args) {
   size_t library_size, base_size;
   uint8_t *library = file(args[1], &library_size), *base = file(args[2], &base_size);
   if (native_serve(library, library_size, base, base_size)) _exit(jail_inside ? 0 : 70);
-  // Blood stops a program with a trap when there's no more memory, and then returns false.
-  char text[80];
-  jail_say(5, text, snprintf(text, sizeof text, "stopped, with Blood's trap %u", blood_last_trap_code()));
+  // A trap stopped it. When the process may have no more memory, that's the program's fault, as in
+  // inblood/run.blood, and the rest is ours. Codes are one more than those of `blood.compiler.trap_code`.
+  if (blood_last_trap_code() == 7) {
+    static const char text[] = "The program used too much memory.";
+    jail_say(2, text, sizeof text - 1);
+  } else {
+    const char *text = blood_last_trap_msg();
+    jail_say(4, text, strlen(text));
+  }
   _exit(jail_inside ? 0 : 70);
 }
