@@ -22,5 +22,5 @@ fi
 clang --target=wasm32-unknown-unknown -O2 -Wno-everything -fno-builtin -c "$here/wasm/stubs.c" -o "$here/work/stubs.o"
 printf '#!/bin/sh\nexec wasm-ld-18 "$@" "%s/work/stubs.o"\n' "$here" >"$here/work/ld.sh"; chmod +x "$here/work/ld.sh"
 # The demo page's highlighter: bloodstain, its own package, since it needs none of the compiler.
-(cd "$here/stain" && BLOOD_WASM_LD=wasm-ld-18 blood build stain --target wasm32-unknown-unknown --emit cdylib -o "$here/work/stain.wasm")
+(cd "$here/stain" && blood pkg fetch && BLOOD_WASM_LD=wasm-ld-18 blood build stain --target wasm32-unknown-unknown --emit cdylib -o "$here/work/stain.wasm")
 BLOOD_WASM_LD="$here/work/ld.sh" blood build wasm --target wasm32-unknown-unknown --emit cdylib -o "$here/work/inblood.wasm"
