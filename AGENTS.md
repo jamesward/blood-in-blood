@@ -44,4 +44,5 @@ The attacker writes the packages' source and so chooses the questions, the resul
 - `js/` holds nothing that grows with the square of what a program says, and takes no more than `MOST` bytes of it. What it gives the WebAssembly module it frees.
 - The jail reads only fd 0 and writes only fds 1 and 2: fd 2 is the host's.
 - An error shows source and values only of the entry's package.
-- Still open: the WebAssembly module's memory still grows by a few MB for each large program, so a long-lived host should make a new engine now and then; checking the source has no limit of its own in WebAssembly, where there's no clock; a host has to limit the number of questions it answers; `deps` don't cover method calls on values that a dep returns.
+- The checker allows any `needs` on the entry, since nobody provides them: `entry_shape` refuses them, and what the linker would refuse as if it were at fault.
+- Still open: the WebAssembly module's memory still grows by a few MB for each large program, so `Inblood` makes a new instance past `renew` bytes; checking has no limit of its own, so `PROGRAM` bounds the source, and in WebAssembly, where there's no clock, the host stops a worker that takes too long; `deps` don't cover method calls on values that a dep returns.

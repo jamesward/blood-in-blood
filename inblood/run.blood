@@ -52,6 +52,9 @@ pub struct Limits {
     steps: u64 = 400_000_000
     pieces: u64 = 20_000_000
     bytes: u64 = 268_435_456
+    /// How many questions the host answers. Each starts the program over, so a host whose answers cost
+    /// something, or that has no clock, should set this.
+    questions: u64 = u64.MAX
 }
 
 pub enum Outcome {
@@ -61,7 +64,7 @@ pub enum Outcome {
     Asks(str)
 }
 
-pub struct Run { priv checked: Checked, priv limits: Limits, priv left: u64, priv known: str, priv texts: str, priv asked: Option<str> }
+pub struct Run { priv checked: Checked, priv limits: Limits, priv left: u64, priv known: str, priv texts: str, priv asked: Option<str>, priv answered: u64 = 0 }
 
 pub fn Checked.start(checked: Checked, limits: Limits) -> Run {
     Run { checked: checked.clone(), limits: limits.clone(), left: limits.steps, known: "", texts: "", asked: .None }
@@ -72,6 +75,7 @@ pub fn Run.answer(mut run: Run, answer: str) {
     if run.asked is .Some(q) {
         run.known.push("${ASKED.len() + q.len()} ${answer.len()} $ASKED$q")
         run.texts.push(answer)
+        run.answered += 1
     }
     run.asked = .None
 }
@@ -92,6 +96,7 @@ pub fn Run.go(mut run: Run) -> Outcome fails { Wrong, Broken } {
     } catch {
         blood.eval.Trap { kind, steps, .. } => {
             if question(m, seen) is .Some(q) {
+                if run.answered >= run.limits.questions { fail Wrong { text: "The program asked more than ${run.limits.questions} questions." } }
                 run.left = if steps < run.left { run.left - steps } else { 1 }
                 run.asked = .Some(q.clone())
                 return .Asks(q)

@@ -139,6 +139,11 @@ const play = (all) => {
   frames = setInterval(tick, 120)
 }
 
+// How long a program may compute, not counting the time that it waits for an answer. A WebAssembly module has no
+// clock, so the page stops its worker.
+const LIMIT = 30
+let stopping = null
+
 const run = async () => {
   clearInterval(frames)
   ui.output.replaceChildren()
@@ -148,16 +153,23 @@ const run = async () => {
   const program = Object.fromEntries(Object.entries(packages).map(([name, { source, deps }]) => [name, { source, deps }]))
   try {
     const answer = await new Promise((resolve) => {
+      let clock
+      const wind = () => { clock = setTimeout(() => resolve({ type: 'late' }), LIMIT * 1000) }
+      stopping = () => { clearTimeout(clock); resolve({ type: 'stopped' }) }
       worker.onmessage = async ({ data }) => {
+        clearTimeout(clock)
         if (data.type === 'ask') {
           const text = await asked(data.question)
           status('Checking and running…', true)
+          wind()
           worker.postMessage({ type: 'answer', text })
         } else resolve(data)
       }
       worker.onerror = (e) => resolve({ type: 'broken', text: e.message || 'the worker failed' })
+      wind()
       worker.postMessage({ type: 'run', packages: program })
     })
+    stopping = null
     if (answer.type === 'done') {
       const all = answer.text.split('\f').filter((f) => f.length)
       if (all.length > 1) play(all)
@@ -168,6 +180,17 @@ const run = async () => {
       box.append(el('span', 'label', 'Wrong: the program is at fault'), answer.text)
       ui.output.append(box)
       status(`Refused in ${seconds(answer.ms)}.`)
+    } else if (answer.type === 'late' || answer.type === 'stopped') {
+      worker.terminate()
+      if (answer.type === 'late') {
+        const box = el('pre', 'wrong')
+        box.append(el('span', 'label', 'Wrong: the program is at fault'), `The program ran for more than ${LIMIT} seconds, and was stopped.`)
+        ui.output.append(box)
+      } else ui.output.append(el('p', 'note', 'Stopped. The worker that ran it is gone, and a new one takes its place.'))
+      ui.stop.disabled = true
+      status('Starting a new worker…', true)
+      const ms = await start()
+      status(`Ready again in ${seconds(ms)}.`)
     } else {
       const box = el('pre', 'broken')
       box.append(el('span', 'label', 'Broken: a fault of inblood, or of this page'), answer.text)
@@ -183,15 +206,7 @@ const run = async () => {
 }
 
 ui.run.onclick = run
-ui.stop.onclick = async () => {
-  worker.terminate()
-  ui.output.append(el('p', 'note', 'Stopped. The worker that ran it is gone, and a new one takes its place.'))
-  ui.stop.disabled = true
-  status('Starting a new worker…', true)
-  const ms = await start()
-  ui.run.disabled = false
-  status(`Ready again in ${seconds(ms)}.`)
-}
+ui.stop.onclick = () => stopping?.()
 
 // --- Start ---------------------------------------------------------------------------------------
 if (location.hash.length > 1) {

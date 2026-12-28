@@ -198,9 +198,25 @@ priv fn round(mut state: blood.query.ResidentState, move owner: blood.store_v2.S
         let messages = blood.drive.qv2_messages(cs.result.issues.view_of(), contexts) ?? fail Broken { at: "message" }
         fail Wrong { text: std.text.join(messages, "\n") }
     }
-    let module = link_test_main(cs.closed(prod)?)?
+    let closed = cs.closed(prod)?
+    entry_shape(program, closed)?
+    let module = link_test_main(closed)?
     cs.into_resident(mut state)
     Checked { sources: [(p.name.clone(), p.source.clone()) for p in program.packages], module, sites, names: known, author: program.entry_package.clone() }
+}
+
+/// Refuses an entry that isn't a plain function: the linker refuses some of these as if it were at fault.
+/// One with `needs` would have services that nobody provides, which the checker allows, so only the
+/// interpreter would stop it from using them.
+priv fn entry_shape(program: Program, prog: blood.query.ClosedBundle) fails { Wrong, Broken } {
+    let blood.query.BundleEntry.Main { entry_unit, .. } = prog.entry else { fail Broken { at: "entry" } }
+    if entry_unit >= prog.units.len() { fail Broken { at: "entry" } }
+    let row = (prog.def_rows.get_cloned(prog.units[entry_unit].unit.id) ?? fail Broken { at: "entry" }).to_u64()
+    if row >= prog.sigs.sig_count() { fail Broken { at: "entry" } }
+    let sig = prog.sigs.sig_view(row)
+    let blood.SigNode.Fn { params, needs } = sig.node else { fail Wrong { text: "`${program.entry}` must be a function." } }
+    if sig.generics.len() > 0 || params.len() > 0 { fail Wrong { text: "`${program.entry}` must take nothing: no parameters and no type parameters." } }
+    if needs.len() > 0 { fail Wrong { text: "`${program.entry}` can't have `needs`: a program is given no services." } }
 }
 
 /// Refuses what refers to a package that its own doesn't name: the compiler doesn't mind. `slots`

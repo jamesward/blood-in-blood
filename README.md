@@ -78,8 +78,21 @@ const text = await engine.run({ main: { source, deps: ['host'] } }, async (quest
 `run` takes the program's packages by name, and calls `main.run` in the package `main`. `deps` are the packages that it may use, and `host` is the one with `host.ask`.
 
 - One engine runs one program at a time, refuses a second, and runs as many after another as you like.
-- The program chooses the questions. Look them up with `Object.hasOwn`, or in a `Map`, and limit how many you answer if answering costs something. After an error that isn't [`Wrong`](#when-a-program-is-wrong), or one that your own function throws, make a new one.
-- `run` blocks while the program computes. In a browser, call it in a worker, and terminate the worker to stop a program early.
+- The program chooses the questions. Look them up with `Object.hasOwn`, or in a `Map`. After an error that isn't [`Wrong`](#when-a-program-is-wrong), or one that your own function throws, make a new engine.
+- `run` blocks while the program computes, and the module has no clock. In a browser, call it in a worker, and terminate the worker when a program takes too long: the demo page does after 30 seconds.
+- The module's memory never shrinks, and grows by a few MB for each large program. Once it has more than `renew` bytes, the engine makes a new instance before the next program.
+
+The third argument has the limits, all of them optional:
+
+```js
+new Inblood(module, library, { program: 1 << 20, questions: 100, renew: 1 << 30 })
+```
+
+| | Default | |
+|---|---|---|
+| `program` | 1 MB | The most bytes of a packed program, up to 64 MB. Checking has no limit of its own: a program of 64 MB took 1.6 GB of memory to check |
+| `questions` | none | The most questions that a program may ask. Each starts the program over, so set it if answering costs something |
+| `renew` | 1 GB | The size of the module's memory that makes a new instance |
 
 ## As a native server
 
@@ -89,7 +102,7 @@ import { Native } from './js/native.mjs'
 
 const source = readFileSync('examples/greet.blood', 'utf8')
 const program = { main: { source, deps: ['host'] } }
-const engine = new Native('work/native', 'work/library.pack', program, { jobs: 2, seconds: 25 })
+const engine = new Native('work/native', 'work/library.pack', program, { jobs: 2, seconds: 25, megabytes: 1100 })
 
 const answers = { name: 'Zoë', times: '2' }
 const text = await engine.run(program, async (question) => Object.hasOwn(answers, question) ? answers[question] : '')
@@ -99,9 +112,11 @@ engine.close()
 It's fast because the server checks one program when it starts, the *base*, and forks a process for each program after that, which only checks what's different. The base is the third argument: any small program that's right. The others needn't be like it. If it's wrong the server ends, and `run` throws why.
 
 - `jobs` programs run at once, and more wait for their turn.
-- A program may compute for `seconds`. With the time that it waits for answers, it has 5 seconds more. Its process may use 1.1 GB of memory.
+- A program may compute for `seconds`. With the time that it waits for answers, it has 5 seconds more.
+- Its process may have `megabytes` of memory, counted as address space, and starts with what the server has: about 270 MB here. Past that, the program is `Wrong`.
+- `program` and `questions` are as for `Inblood`.
 - It runs on x86-64 and is written for arm64 too, where nobody has tried it. Some hosts don't let a process lock itself in, and then the server runs no program at all. `jail/test.sh` tells whether yours does, and needs only Clang.
-- `js/native.mjs` is for Node. For a host in another language, [`jail/jail.c`](jail/jail.c) describes the protocol: lines on standard input, and files or named pipes.
+- `js/native.mjs` is for Node. For a host in another language, [`jail/jail.c`](jail/jail.c) describes the protocol: lines on standard input, and files or named pipes. The server takes the limits as arguments: `native LIBRARY.pack BASE.pack [JOBS [SECONDS [MEGABYTES]]]`.
 
 ## From Blood
 
@@ -163,11 +178,11 @@ An error shows source lines and values only of the entry's package, `main`. It s
 
 These hold for every way of running it:
 
-- **Capabilities:** Blood's checker refuses a package that uses what it wasn't given, and a program's packages are given nothing.
+- **Capabilities:** Blood's checker refuses a package that uses what it wasn't given, and a program's packages are given nothing. It doesn't mind what an entry `needs`, since nobody provides that, so `inblood` refuses an entry with any `needs`, parameters or type parameters.
 - **Packages:** every name that the compiler bound is checked against `deps`. `inblood` does this itself, as Blood 0.0.25 doesn't.
 - **The interpreter:** it runs the program's code as data. No machine code is made from it.
-- **Sizes:** from JavaScript, a packed program, its result and each question may have 64 MB.
-- **Limits:** 400 million steps, 20 million allocations and 256 MB. From Blood you can set your own `Limits`. They don't cover checking the source, or all of the interpreter's own memory.
+- **Sizes:** from JavaScript, a packed program may have 1 MB unless you allow more, up to 64 MB, and its result and each question 64 MB.
+- **Limits:** 400 million steps, 20 million allocations and 256 MB, and as many questions as you allow. From Blood you can set your own `Limits`. They don't cover checking the source, or all of the interpreter's own memory: from JavaScript, the size of the program bounds those.
 
 That's a whole compiler, so expect it to have holes. What stops a program that finds one depends on the way:
 

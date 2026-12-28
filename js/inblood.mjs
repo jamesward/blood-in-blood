@@ -7,14 +7,33 @@ export class Wrong extends Error {}
 /** The most bytes that a packed program, its result or one of its questions may have. jail/jail.c has the same. */
 export const MOST = 64 << 20
 
+/**
+ * The most bytes of a packed program that an engine takes, unless it's given another `program`, up to `MOST`.
+ * Checking has no limit of its own, and takes about 25 times the program's size in memory, and time to match.
+ */
+export const PROGRAM = 1 << 20
+
+/** The module's memory never shrinks, and grows a little with each program: past this many bytes, the next run has a new instance. */
+export const RENEW = 1 << 30
+
 export class Inblood {
   #running = false
 
-  /** `module` is a WebAssembly.Module of inblood.wasm, and `library` the bytes of library.pack. */
-  constructor(module, library) {
+  /**
+   * `module` is a WebAssembly.Module of inblood.wasm, and `library` the bytes of library.pack. `program` is the
+   * most bytes that a packed program may have, `questions` the most that a program may ask, and `renew` the size
+   * of memory that makes a new instance.
+   */
+  constructor(module, library, { program = PROGRAM, questions = Infinity, renew = RENEW } = {}) {
+    if (!(program <= MOST)) throw new Error(`a program may have at most ${MOST} bytes`)
+    Object.assign(this, { module, library, program, questions, renew })
+    this.#open()
+  }
+
+  #open() {
     // No imports: the program reaches nothing but what `ask` answers.
-    this.wasm = new WebAssembly.Instance(module, {}).exports
-    this.handle = this.wasm.inblood_open(...this.#put(library))
+    this.wasm = new WebAssembly.Instance(this.module, {}).exports
+    this.handle = this.wasm.inblood_open(...this.#put(this.library))
     if (!this.handle) throw new Error("that's no library.pack")
     this.buffer = this.#put(new Uint8Array(65536))
   }
@@ -26,7 +45,8 @@ export class Inblood {
   async run(packages, ask = () => { throw new Error('the program asks, and nobody answers') }) {
     // Two at once would share the answers.
     if (this.#running) throw new Error('an engine runs one program at a time')
-    const program = packed(packages)
+    const program = packed(packages, this.program)
+    if (this.wasm.memory.buffer.byteLength > this.renew) this.#open()
     this.#running = true
     try {
       return await this.#run(program, ask)
@@ -36,7 +56,9 @@ export class Inblood {
   }
 
   async #run(program, ask) {
-    this.#give(this.wasm.inblood_start, program)
+    // As a u64: Infinity is all of them.
+    const questions = BigInt.asUintN(64, this.questions === Infinity ? -1n : BigInt(this.questions))
+    this.#give((handle, at, size) => this.wasm.inblood_start(handle, at, size, questions), program)
     for (;;) {
       const code = this.wasm.inblood_step(this.handle)
       if (code === 0) continue
@@ -74,13 +96,13 @@ export class Inblood {
 }
 
 /** A program, as `inblood.Program.unpacked` takes it. */
-export const packed = (packages) => {
+export const packed = (packages, most = MOST) => {
   const out = pack(Object.entries(packages).flatMap(([name, { source, deps = [] }]) => {
     // A space would make a name into a name and a package that it may use.
     for (const n of [name, ...deps]) if (!/^[^\s\/\\]+$/.test(n)) throw new Wrong(`A package can't be named ${JSON.stringify(n)}.`)
     return [[name, ...deps].join(' '), source]
   }))
-  if (out.length > MOST) throw new Wrong('The program is too big.')
+  if (out.length > most) throw new Wrong(`The program is too big: it may have ${most} bytes.`)
   return out
 }
 

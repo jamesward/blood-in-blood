@@ -1,22 +1,24 @@
 /// `inblood` for a WebAssembly host: js/inblood.mjs is one.
 namespace wasm;
 
-priv struct Desk { lib: inblood.Library, program: inblood.Program, run: Option<inblood.Run>, text: str }
+priv struct Desk { lib: inblood.Library, program: inblood.Program, limits: inblood.Limits, run: Option<inblood.Run>, text: str }
 
 /// 0 when the library is none.
 @export("inblood_open")
 pub fn inblood_open(library: [u8]) -> u64 {
     let lib = inblood.Library.of(library) ?? return 0
-    std.hot.box_new<Desk>(Desk { lib, program: inblood.Program { packages: [] }, run: .None, text: "" })
+    std.hot.box_new<Desk>(Desk { lib, program: inblood.Program { packages: [] }, limits: inblood.Limits {}, run: .None, text: "" })
 }
 
 /// Takes a program, and forgets the one before: for each package its name and those it may
-/// use, with spaces between, then its source, packed as `inblood.pack` does.
+/// use, with spaces between, then its source, packed as `inblood.pack` does. `questions` is how many
+/// the host answers.
 @export("inblood_start")
-pub fn inblood_start(handle: u64, program: [u8]) -> bool {
+pub fn inblood_start(handle: u64, program: [u8], questions: u64) -> bool {
     let .Some(d) = std.hot.try_box_take<Desk>(handle) else { return false }
     defer { std.hot.box_put<Desk>(handle, move d) }
     d.program = inblood.Program.unpacked(program) ?? return false
+    d.limits = inblood.Limits { questions }
     d.run = .None
     true
 }
@@ -30,7 +32,7 @@ pub fn inblood_step(handle: u64) -> u32 {
     try {
         let taken = std.mem.replace(mut d.run, .None)
         let .Some(run) = move taken else {
-            d.run = .Some(inblood.check(d.lib, d.program)?.start(inblood.Limits {}))
+            d.run = .Some(inblood.check(d.lib, d.program)?.start(d.limits))
             return 0
         }
         let (code, text): (u32, str) = match run.go()? { .Done(s) => (1, s), .Asks(q) => (3, q) }

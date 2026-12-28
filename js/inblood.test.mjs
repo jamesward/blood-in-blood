@@ -5,7 +5,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { Inblood, Wrong } from './inblood.mjs'
+import { Inblood, MOST, Wrong } from './inblood.mjs'
 import { Native } from './native.mjs'
 
 const at = (path) => new URL('../' + path, import.meta.url)
@@ -107,6 +107,15 @@ test('reaches nothing of the machine', async () => {
   await wrong(main('namespace host\npub fn host.evil() -> str { answers() }\nnamespace main\npub fn main.run() -> str { host.evil() }'), 'answers')
 })
 
+test('the entry takes nothing and needs nothing', async () => {
+  for (const head of ['main.run<T>()', 'main.run(x: u64)']) await wrong(main(`namespace main\npub fn ${head} -> str { "" }\n`), 'must take nothing')
+  // Nobody provides what the entry needs, so the checker doesn't mind what that is.
+  const libc = 'extern service C { fn getpid() -> i32 = "getpid" }\n'
+  for (const [more, needs] of [['', 'std.os.Libc'], ['', 'std.sys.Fs, std.sys.Process'], [libc, 'C']]) {
+    await wrong(main(`namespace main\n${more}pub fn main.run() -> str needs { ${needs} } { "" }\n`), "can't have `needs`")
+  }
+})
+
 test('says what went wrong, and on which line', async () => {
   await wrong(body('host.aks("x")'), 'unbound_name', 'main.blood:3')
   await wrong(body('5'), 'type_mismatch', 'main.blood:3')
@@ -143,8 +152,24 @@ test('a package name adds no dep, and takes no other package', async () => {
 })
 
 test('a program that is too big is wrong, and the biggest result comes through', async () => {
-  await wrong(body('""' + ' '.repeat(64 << 20)), 'too big')
+  await wrong(body('""' + ' '.repeat(1 << 20)), 'too big')
+  assert.throws(() => new Inblood(module, library, { program: MOST + 1 }), /at most/)
   assert.equal((await run(body('let s = "x"\nfor _ in 0..26u64 { s.push(s.clone()) }\ns'))).length, 64 << 20)
+})
+
+test('asks no more questions than the host answers', async () => {
+  const limited = native ? new Native(at('work/native').pathname, at('work/library.pack').pathname, body('""'), { questions: 3 }) : new Inblood(module, library, { questions: 3 })
+  try {
+    await assert.rejects(limited.run(body('let out = ""\nfor i in 0..10u64 { out.push(host.ask("$i")) }\nout'), (q) => q), (e) => e instanceof Wrong && e.message.includes('more than 3 questions'))
+    assert.equal(await limited.run(body('"${host.ask("a")}${host.ask("b")}${host.ask("c")}"'), (q) => q), 'abc')
+  } finally { limited.close?.() }
+})
+
+test('an engine whose memory has grown makes a new instance for the next program', { skip: native }, async () => {
+  const renewed = new Inblood(module, library, { renew: 0 }), first = renewed.wasm
+  assert.equal(await renewed.run(body('host.ask("a")'), (q) => q), 'a')
+  assert.equal(await renewed.run(body('host.ask("b")'), (q) => q), 'b')
+  assert.notEqual(renewed.wasm, first)
 })
 
 // Only a process that got out of the interpreter can say so, so a script stands in for the server.
@@ -188,6 +213,14 @@ test('an edit that only takes a package away is refused as a new program is', { 
     // Something else changed too.
     await assert.rejects(other.run(main('namespace main\nfn more() -> u64 { 1 }\npub fn main.run() -> str { host.ask("x") }\n', [])), (e) => e instanceof Wrong && e.message.includes("`host` isn't in the `deps`"))
   } finally { other.close() }
+})
+
+test('a process has no more memory than the host gives it', { skip: !native }, async () => {
+  // Less than the server itself has: the process can't even start the program.
+  const small = new Native(at('work/native').pathname, at('work/library.pack').pathname, body('""'), { megabytes: 100 })
+  try {
+    await assert.rejects(small.run(body('""')), (e) => e instanceof Wrong && e.message.includes('too much memory'))
+  } finally { small.close() }
 })
 
 test('programs that run at once are kept apart', { skip: !native }, async () => {
