@@ -1,6 +1,6 @@
 # blood-in-blood
 
-Runs [Blood](https://github.com/anomalyco/blood) source that you don't trust, from Blood or from JavaScript, without a container or a virtual machine.
+Runs [Blood](https://github.com/anomalyco/blood) source that you don't trust, without a container or a virtual machine: from Blood, in WebAssembly, or on Linux in processes that lock themselves in.
 
 The compiler's own front end checks the source, and its interpreter runs it. The program gets no capabilities, so it has no files, network, C or raw memory. The one thing it can do is ask you:
 
@@ -21,15 +21,15 @@ It's an experiment. It has had no security review: read [What keeps a program in
 ## Build
 
 ```bash
-./build.sh
+./build.sh             # NATIVE=1 also builds `native`, and NO_WASM=1 leaves out `inblood.wasm`
 ```
 
-This needs Blood 0.0.25, git, Python 3, Clang and `wasm-ld-18`, and about 16 GB of memory. It takes about 8 minutes, and writes to `work/`:
+This needs Blood 0.0.25, git, Python 3, Clang, `wasm-ld-18` for WebAssembly, and about 16 GB of memory. It takes about 8 minutes, and `native` about 4 more. It writes to `work/`:
 
 - `inblood.wasm`: the checker and the interpreter, for a WebAssembly host. It has no imports.
 - `library.pack`: Blood's standard library, already checked.
-- `demo`: a command that does the same.
-- `native`, with `NATIVE=1`, on Linux: a server that does the same in processes of their own. See [Natively](#natively).
+- `demo`: a command that runs a program: `work/demo run work/library.pack examples/greet.blood`.
+- `native`: a server for Linux that runs each program in a process of its own. See [Natively](#natively).
 
 ## From JavaScript
 
@@ -72,7 +72,7 @@ loop {
 
 ## Natively
 
-`work/native` runs each program in a process that has locked itself in. It's faster: it has checked a small program, the base, before the first one comes, and checks each as an edit of that. They needn't be alike. A small program takes about a quarter of a second, and in WebAssembly two.
+`work/native` runs each program in a process that has locked itself in. It's faster than WebAssembly: it checks a small program of yours, the base, when it starts, and then each program as an edit of that. They needn't be alike, but the more of the standard library they share, the more it saves. The smallest program takes about 0.3 seconds, and in WebAssembly 1.8.
 
 ```js
 import { Native } from './js/native.mjs'
@@ -81,6 +81,10 @@ const engine = new Native('work/native', 'work/library.pack', { main: { source, 
 const text = await engine.run({ main: { source, deps: ['host'] } }, async (question) => 'an answer')
 engine.close()
 ```
+
+`jobs` is how many run at once: more wait. A program may take `seconds` of processor time, and 5 seconds more than that in all, with the wait for answers. Its process may have 1.1 GB of memory. One that takes too long or too much is `Wrong`.
+
+It needs Linux on x86-64 or arm64, and has only been tried on x86-64. `jail/test.sh` shows whether a machine lets a process lock itself in: where it can't, `native` runs nothing.
 
 [`jail/jail.c`](jail/jail.c) has the protocol, for hosts in other languages, and what a process may do. From Blood, `inblood.check_next` checks one program after another, and `jail` has the processes.
 
@@ -105,10 +109,9 @@ The interpreter can't pause. At a question without an answer the program stops, 
 - **The interpreter:** it runs the program's code as data, and no machine code is made from it.
 - **Limits:** 400 million steps, 20 million allocations and 256 MB, or your own `Limits`. They don't cover checking the source, or all of the interpreter's own memory.
 - **WebAssembly:** the module imports nothing. Even a bug in the checker or the interpreter only reaches the module's own memory.
+- **The jail**, for `native`: a process for each program, with nothing of your environment and only its own input and output. Linux ends it at any call to the kernel but those to read, write, use memory and exit. A bug in the checker or the interpreter reaches that process's memory, which has the library and the base. This is a thinner wall than WebAssembly: it's the kernel's.
 
-- **The jail**, for `native`: a process for each program, with no environment and only its own input and output. Linux ends it at any call to the kernel but those to read, write, use memory and exit. A bug in the checker or the interpreter reaches that process's memory, which has the library and the base. This is a thinner wall than WebAssembly: it's the kernel's.
-
-WebAssembly doesn't hold for the native library: there a bug in the compiler is a bug in your process. For source from strangers use the WebAssembly module or `native`, and limit its time and memory from outside too.
+WebAssembly doesn't hold for the native library: there a bug in the compiler is a bug in your process. The jail doesn't hold for it either, unless you use `inblood.check_next` with `jail`. For source from strangers use the WebAssembly module or `native`, and limit its time and memory from outside too.
 
 ## Limits of this version
 
