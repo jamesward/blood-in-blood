@@ -115,6 +115,10 @@ test('says what went wrong, and on which line', async () => {
   await wrong(main('namespace main\n'), 'main.run')
 })
 
+test('names the values as the source does', async () => {
+  await wrong(main('namespace main\nfn half(teeth: u64, module: f64) -> u64 requires teeth > 5 { teeth / 2 }\npub fn main.run() -> str {\n    let count: u64 = 4\n    let more = count + 1\n    "${half(more, 1.5)}"\n}\n'), 'teeth = 5', 'module = 1.5', 'count = 4', 'more = 5')
+})
+
 test('stops what never ends', async () => {
   await wrong(body('let n: u64 = 0\nwhile n != 1 { n = (n + 2) % 1_000_000 }\n""'), 'never ends')
   await wrong(main('namespace main\nfn down(n: u64) -> u64 { if n == u64.MAX { 0 } else { down(n + 1) + 1 } }\npub fn main.run() -> str { "${down(0)}" }'), 'stack')

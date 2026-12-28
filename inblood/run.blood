@@ -146,6 +146,17 @@ priv fn question(m: compiler.BirModule, seen: blood.eval.TraceCapture) -> Option
     .None
 }
 
+/// The name that the source gives the slot that the interpreter calls `slot`, as `local3`, or `slot`
+/// when it has none, as the compiler's own temporaries.
+priv fn written(m: compiler.BirModule, func: u32, pres: blood.Presentation, slot: str) -> str {
+    if !slot.starts_with("local") || func.to_u64() >= m.functions.len() { return slot.clone() }
+    let k = std.num.parse_u64(slot["local".len()..slot.len()]) ?? return slot.clone()
+    let slots = m.functions[func.to_u64()].function.slots
+    if k >= slots.len() { return slot.clone() }
+    let .Some(at) = slots[k].pres_local else { return slot.clone() }
+    if at.to_u64() < pres.locals.len() && pres.locals[at.to_u64()] != "" { pres.locals[at.to_u64()].clone() } else { slot.clone() }
+}
+
 /// What went wrong, and each place on the way there with its line.
 priv fn failure(run: Run, m: compiler.BirModule, seen: blood.eval.TraceCapture, kind: compiler.BirTrapKind) -> str {
     match kind {
@@ -175,7 +186,7 @@ priv fn failure(run: Run, m: compiler.BirModule, seen: blood.eval.TraceCapture, 
         }
         // Structures and lists have nothing to show here.
         for slot in frame.slots {
-            if shown && slot.value != "()" && !slot.value.ends_with(" fields}") && !slot.value.starts_with("str(") { text.push("\n    ${slot.name} = ${slot.value}") }
+            if shown && slot.value != "()" && !slot.value.ends_with(" fields}") && !slot.value.starts_with("str(") { text.push("\n    ${written(m, frame.func, place.pres, slot.name)} = ${slot.value}") }
         }
     }
     text
