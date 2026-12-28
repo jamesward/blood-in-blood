@@ -14,8 +14,7 @@ printf '3\nyes' >"$dir/in"
 expect nothing 'exit 0' '1 2\nhi'
 expect hear 'exit 0' '1 3\nyes' "$dir/in"
 expect memory 'exit 0' '1 4\nnone'
-for what in open socket exec fork kill ptrace executable protect alarm unlink; do expect $what 'signal 31' ''; done
-expect files 'exit 0' '1 4\nnone'
+for what in open socket exec fork kill ptrace executable protect alarm unlink stderr stdin files; do expect $what 'signal 31' ''; done
 expect spin 'signal 24' ''
 mkfifo "$dir/never"; exec 9<>"$dir/never"
 expect hear 'signal 14' '' "$dir/never"

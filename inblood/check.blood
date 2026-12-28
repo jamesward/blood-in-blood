@@ -22,6 +22,7 @@ pub struct Checked {
     priv module: compiler.BirModule
     priv sites: blood.drive.ImportSites
     priv names: Map<str, blood_core.DefName>
+    priv author: str
 }
 
 priv fn user_package(name: str, deps: Vec<str>) -> blood.PkgMeta {
@@ -136,7 +137,7 @@ priv fn round(mut state: blood.query.ResidentState, move owner: blood.store_v2.S
     let names: Map<blood.PackageId, str> = Map.new()
     let ops: Vec<blood.ingest.DeltaOp> = [source_unit("host", HOST)]
     for p in program.packages {
-        if p.name == "std" || p.name == "host" || pkgs.any({ m => m.name == p.name }) { fail Broken { at: "package ${p.name}" } }
+        if p.name == "" || p.name == "std" || p.name == "host" || pkgs.any({ m => m.name == p.name }) { fail Wrong { text: "A package can't be named `${p.name}`: the name is taken." } }
         pkgs.push(user_package(p.name, p.deps))
         ops.push(source_unit(p.name, p.source))
     }
@@ -199,7 +200,7 @@ priv fn round(mut state: blood.query.ResidentState, move owner: blood.store_v2.S
     }
     let module = link_test_main(cs.closed(prod)?)?
     cs.into_resident(mut state)
-    Checked { sources: [(p.name.clone(), p.source.clone()) for p in program.packages], module, sites, names: known }
+    Checked { sources: [(p.name.clone(), p.source.clone()) for p in program.packages], module, sites, names: known, author: program.entry_package.clone() }
 }
 
 /// Refuses what refers to a package that its own doesn't name: the compiler doesn't mind. `slots`

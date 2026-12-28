@@ -1,7 +1,9 @@
 // node --test js/inblood.test.mjs   (after ./build.sh)
 // ENGINE=native node --test js/inblood.test.mjs   (after NATIVE=1 ./build.sh): the same of the native engine.
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import test from 'node:test'
 import { Inblood, Wrong } from './inblood.mjs'
 import { Native } from './native.mjs'
@@ -118,6 +120,58 @@ test('stops what never ends', async () => {
   await wrong(main('namespace main\nfn down(n: u64) -> u64 { if n == u64.MAX { 0 } else { down(n + 1) + 1 } }\npub fn main.run() -> str { "${down(0)}" }'), 'stack')
   await wrong(body('let v: Vec<Vec<u64>> = []\nwhile v.len() < 1_000_000 { v.push(Vec.filled(1_000_000, 7u64)) }\n""'), 'too much memory')
   await wrong(body('let s = "x"\nwhile true { s = "$s$s" }\ns'), 'too much memory')
+})
+
+test("an error shows no source or values of a package that isn't the entry's", async () => {
+  const vault = { source: 'namespace vault\npub fn vault.get(i: u64) -> u64 {\n    let secret: u64 = 987654321\n    let v: Vec<u64> = [secret]\n    v[i]\n}\n' }
+  await assert.rejects(run({ vault, ...main('namespace main\npub fn main.run() -> str { "${vault.get(5)}" }\n', ['vault']) }), (e) => {
+    assert(e instanceof Wrong && e.message.includes('in vault.get'), e.message)
+    assert(!e.message.includes('987654321') && !e.message.includes('secret'), e.message)
+    return true
+  })
+})
+
+test('a package name adds no dep, and takes no other package', async () => {
+  const source = 'namespace main\npub fn main.run() -> str { host.ask("x") }\n'
+  for (const name of ['main host', 'a/../b', '']) await wrong({ [name]: { source } }, "can't be named")
+  await wrong(main(source, ['host ']), "can't be named")
+  for (const name of ['std', 'host']) await wrong({ ...main(source), [name]: { source } }, 'the name is taken')
+})
+
+test('a program that is too big is wrong, and the biggest result comes through', async () => {
+  await wrong(body('""' + ' '.repeat(64 << 20)), 'too big')
+  assert.equal((await run(body('let s = "x"\nfor _ in 0..26u64 { s.push(s.clone()) }\ns'))).length, 64 << 20)
+})
+
+// Only a process that got out of the interpreter can say so, so a script stands in for the server.
+test("a reply that's bigger than any program's is refused", { skip: !native }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'fake-')), fake = join(dir, 'server')
+  writeFileSync(fake, '#!/bin/sh\nread -r program out into\nprintf "1 1000000000000\\nxxx" >"$out"\necho "$out exit 0"\n', { mode: 0o755 })
+  const other = new Native(fake, 'none', body('""'))
+  try {
+    await assert.rejects(other.run(body('""')), (e) => e instanceof Wrong && e.message.includes('said too much'))
+  } finally { other.close(); rmSync(dir, { recursive: true }) }
+})
+
+test('an engine refuses a second program while one runs', { skip: native }, async () => {
+  const one = new Inblood(module, library)
+  let answer
+  const first = one.run(body('host.ask("a")'), () => new Promise((done) => { answer = done }))
+  await assert.rejects(one.run(body('""')), /one program at a time/)
+  answer('mine')
+  assert.equal(await first, 'mine')
+  assert.equal(await one.run(body('""')), '')
+})
+
+test('frees what it gives the module', { skip: native }, async () => {
+  const one = new Inblood(module, library), real = one.wasm, held = new Set()
+  one.wasm = {
+    ...real,
+    blood_alloc: (size, align) => { const at = real.blood_alloc(size, align); held.add(at >>> 0); return at },
+    blood_free: (at, size) => { held.delete(at >>> 0); real.blood_free(at, size) },
+  }
+  assert.equal(await one.run(body('host.ask("a")'), () => 'b'), 'b')
+  assert.equal(held.size, 0)
 })
 
 // The base of the native engine has `main` with `host`. What an edit leaves as it was isn't checked again.
