@@ -19,9 +19,9 @@ jobs:
       - uses: anomalyco/blood/.github/actions/setup-blood@v0.0.25
         with:
           version: "0.0.25"
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@v7
         with:
-          node-version: 24
+          node-version: 26
 
       - run: blood --version
       - run: jail/test.sh
