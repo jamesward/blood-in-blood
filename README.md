@@ -29,6 +29,7 @@ This needs Blood 0.0.25, git, Python 3, Clang and `wasm-ld-18`, and about 16 GB 
 - `inblood.wasm`: the checker and the interpreter, for a WebAssembly host. It has no imports.
 - `library.pack`: Blood's standard library, already checked.
 - `demo`: a command that does the same.
+- `native`, with `NATIVE=1`, on Linux: a server that does the same in processes of their own. See [Natively](#natively).
 
 ## From JavaScript
 
@@ -69,6 +70,20 @@ loop {
 
 [`demo/main.blood`](demo/main.blood) is a whole program. The compiler isn't published as a package, so `build.sh` copies these packages into a clone of its repository and builds them there. Yours has to be built there too.
 
+## Natively
+
+`work/native` runs each program in a process that has locked itself in. It's faster: it has checked a small program, the base, before the first one comes, and checks each as an edit of that. They needn't be alike. A small program takes about a quarter of a second, and in WebAssembly two.
+
+```js
+import { Native } from './js/native.mjs'
+
+const engine = new Native('work/native', 'work/library.pack', { main: { source, deps: ['host'] } }, { jobs: 2, seconds: 25 })
+const text = await engine.run({ main: { source, deps: ['host'] } }, async (question) => 'an answer')
+engine.close()
+```
+
+[`jail/jail.c`](jail/jail.c) has the protocol, for hosts in other languages, and what a process may do. From Blood, `inblood.check_next` checks one program after another, and `jail` has the processes.
+
 ## Packages of your own
 
 A program can have several packages. Each reaches only the packages in its `deps`, and what's `priv` in one stays there. So you can write a package that turns your operations into questions, and give the untrusted package that one and not `host`.
@@ -91,7 +106,9 @@ The interpreter can't pause. At a question without an answer the program stops, 
 - **Limits:** 400 million steps, 20 million allocations and 256 MB, or your own `Limits`. They don't cover checking the source, or all of the interpreter's own memory.
 - **WebAssembly:** the module imports nothing. Even a bug in the checker or the interpreter only reaches the module's own memory.
 
-The last one doesn't hold for the native library: there a bug in the compiler is a bug in your process. For source from strangers use the WebAssembly module, and limit its time and memory from outside too.
+- **The jail**, for `native`: a process for each program, with no environment and only its own input and output. Linux ends it at any call to the kernel but those to read, write, use memory and exit. A bug in the checker or the interpreter reaches that process's memory, which has the library and the base. This is a thinner wall than WebAssembly: it's the kernel's.
+
+WebAssembly doesn't hold for the native library: there a bug in the compiler is a bug in your process. For source from strangers use the WebAssembly module or `native`, and limit its time and memory from outside too.
 
 ## Limits of this version
 
@@ -103,6 +120,8 @@ The last one doesn't hold for the native library: there a bug in the compiler is
 
 ```bash
 node --test js/inblood.test.mjs
+ENGINE=native node --test js/inblood.test.mjs   # the same tests, of work/native
+jail/test.sh                                    # the jail by itself: needs only clang
 ```
 
 Apache 2.0. [`NOTICE`](NOTICE) has the license of the compiler, which is MIT. This came out of [blood-cad](https://github.com/jamesward/blood-cad), which runs people's 3D models.

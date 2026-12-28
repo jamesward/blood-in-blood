@@ -6,7 +6,7 @@ pub extern service C {
     fn next() -> u64 = "jail_next";
     fn hear() -> u64 = "jail_hear";
     fn read(mut out: [u8]) = "jail_read";
-    fn say(code: u32, text: str) = "jail_say";
+    fn say(code: u32, text: [u8]) = "jail_say";
 }
 
 /// `next` returns only in a new process, which is locked in and has the program that it's for.
@@ -18,7 +18,7 @@ pub layer inblood.Next.Jailed: inblood.Next needs { C } {
 pub fn hear() -> str needs { C } { std.text.from_utf8_lossy(taken(C.hear())) }
 
 /// Sends the host a code and a text.
-pub fn say(code: u32, text: str) needs { C } { C.say(code, text) }
+pub fn say(code: u32, text: str) needs { C } { C.say(code, std.bytes.of_str(text).view_of()) }
 
 priv fn taken(size: u64) -> Vec<u8> needs { C } {
     let bytes: Vec<u8> = Vec.filled(size, 0u8)

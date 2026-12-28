@@ -10,7 +10,7 @@ Follow the `zen-of-projects` Skill (its "Blood Projects" section); this file rec
 ./build.sh && node --test js/inblood.test.mjs
 ```
 
-`NO_WASM=1 ./build.sh` leaves out the WebAssembly module. To only check: copy the packages into `work/blood/apps/`, and run `blood check inblood wasm demo` in `work/blood`.
+`NATIVE=1 ./build.sh` also builds `work/native`, for Linux: test it with `ENGINE=native node --test js/inblood.test.mjs`, and the jail with `jail/test.sh`. `NO_WASM=1 ./build.sh` leaves out the WebAssembly module. To only check: copy the packages into `work/blood/apps/`, and run `blood check inblood wasm demo jail native` in `work/blood`.
 
 ## Maintenance routine
 
@@ -20,6 +20,7 @@ Follow the `zen-of-projects` Skill (its "Blood Projects" section); this file rec
 
 - `inblood/`: the library. `library.blood` seals the standard library, `check.blood` checks a program, `run.blood` runs it and has the source of the package `host`.
 - `wasm/`: the exports. `js/inblood.mjs` calls them. `stubs.c` stands in for the C functions that WebAssembly doesn't have.
+- `jail/`: a locked process for each program (`jail.c`), and `inblood.Next` for it. `native/`: the server made of it. `js/native.mjs` is a host of that.
 - `demo/`: the command.
 - `open.sh`: the changes to the compiler. `build.sh` clones it into `work/`, which git ignores.
 
@@ -30,4 +31,6 @@ Follow the `zen-of-projects` Skill (its "Blood Projects" section); this file rec
 ## Rules
 
 - A program's packages get no capabilities, and `inblood.wasm` no imports. A package reaches only what's in its `deps`, which the compiler doesn't check and `only_deps` does. Tests in `js/inblood.test.mjs` hold all three.
+- `check_next` has to refuse all that `check` does. What an edit leaves as it was isn't checked again, so anything that a check depends on beside the source has to be compared with the base, as `deps` are.
+- Nothing is added to what `jail.c` allows without a reason beside it and a line in `jail/test.sh`.
 - A fault of the program is `Wrong`, with a message for its author. A fault of this library is `Broken`. Never swap them.

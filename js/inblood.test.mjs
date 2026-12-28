@@ -118,3 +118,20 @@ test('stops what never ends', async () => {
   await wrong(main('namespace main\nfn down(n: u64) -> u64 { if n == u64.MAX { 0 } else { down(n + 1) + 1 } }\npub fn main.run() -> str { "${down(0)}" }'), 'stack')
   await wrong(body('let v: Vec<Vec<u64>> = []\nwhile v.len() < 1_000_000 { v.push(Vec.filled(1_000_000, 7u64)) }\n""'), 'too much memory')
 })
+
+// The base of the native engine has `main` with `host`. What an edit leaves as it was isn't checked again.
+test('an edit that only takes a package away is refused as a new program is', { skip: !native }, async () => {
+  const same = (deps) => main('namespace main\npub fn main.run() -> str { host.ask("x") }\n', deps)
+  const other = new Native(at('work/native').pathname, at('work/library.pack').pathname, same(['host']))
+  try {
+    assert.equal(await other.run(same(['host']), () => 'reached'), 'reached')
+    await assert.rejects(other.run(same([])), (e) => e instanceof Wrong && e.message.includes("`host` isn't in the `deps`"))
+    // Something else changed too.
+    await assert.rejects(other.run(main('namespace main\nfn more() -> u64 { 1 }\npub fn main.run() -> str { host.ask("x") }\n', [])), (e) => e instanceof Wrong && e.message.includes("`host` isn't in the `deps`"))
+  } finally { other.close() }
+})
+
+test('programs that run at once are kept apart', { skip: !native }, async () => {
+  const said = await Promise.all([...Array(12).keys()].map((n) => run(n % 4 === 3 ? body('nothing') : body(`host.ask("${n}")`), async (q) => `<${q}>`).catch((e) => e instanceof Wrong ? 'wrong' : String(e))))
+  assert.deepEqual(said, [...Array(12).keys()].map((n) => n % 4 === 3 ? 'wrong' : `<${n}>`))
+})

@@ -71,7 +71,8 @@ static void hear_all(uint8_t *to, size_t n) {
 
 // From here on, any call to the kernel but these ends the process.
 static void lock_in(void) {
-  struct rlimit none = {0, 0}, bytes = {jail_limits.bytes, jail_limits.bytes}, time = {jail_limits.seconds, jail_limits.seconds};
+  struct rlimit none = {0, 0}, bytes = {jail_limits.bytes, jail_limits.bytes}, 
+      time = {jail_limits.seconds, jail_limits.seconds + 1};  // A second between SIGXCPU and SIGKILL, to tell it from other ends.
   if (setrlimit(RLIMIT_CORE, &none) || setrlimit(RLIMIT_AS, &bytes) || setrlimit(RLIMIT_CPU, &time)) fail("limits");
   alarm(jail_limits.seconds + 5);  // For one that waits: it can't put it off, as that's a call to the kernel.
   struct sock_filter rules[] = {

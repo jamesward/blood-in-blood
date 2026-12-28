@@ -24,6 +24,8 @@ jobs:
           node-version: 24
 
       - run: blood --version
-      - run: ./build.sh
+      - run: jail/test.sh
+      - run: NATIVE=1 ./build.sh
       - run: node --test js/inblood.test.mjs
+      - run: ENGINE=native node --test js/inblood.test.mjs
       - run: printf 'Zoë\n2\n' | work/demo run work/library.pack examples/greet.blood

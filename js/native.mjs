@@ -56,7 +56,7 @@ export class Native {
         const answer = Buffer.from(await ask(text))
         to.write(`${answer.length}\n`); to.write(answer)
       }
-      if (how === 'signal 14' || how === 'signal 9' || how === 'signal 24') throw new Wrong('The program took too long.')
+      if (how === 'signal 14' || how === 'signal 24') throw new Wrong('The program took too long.')
       throw new Error(`the process said nothing more: ${how}`)
     } finally {
       from.destroy(); to.destroy()
