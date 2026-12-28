@@ -70,12 +70,13 @@ const engine = new Inblood(module, readFileSync('work/library.pack'))
 
 const source = readFileSync('examples/greet.blood', 'utf8')
 const answers = { name: 'Zoë', times: '2' }
-const text = await engine.run({ main: { source, deps: ['host'] } }, async (question) => answers[question])
+const text = await engine.run({ main: { source, deps: ['host'] } }, async (question) => Object.hasOwn(answers, question) ? answers[question] : '')
 ```
 
 `run` takes the program's packages by name, and calls `main.run` in the package `main`. `deps` are the packages that it may use, and `host` is the one with `host.ask`.
 
-- One engine runs one program at a time, and as many after another as you like. After an error that isn't [`Wrong`](#when-a-program-is-wrong), or one that your own function throws, make a new one.
+- One engine runs one program at a time, refuses a second, and runs as many after another as you like.
+- The program chooses the questions. Look them up with `Object.hasOwn`, or in a `Map`, and limit how many you answer if answering costs something. After an error that isn't [`Wrong`](#when-a-program-is-wrong), or one that your own function throws, make a new one.
 - `run` blocks while the program computes. In a browser, call it in a worker, and terminate the worker to stop a program early.
 
 ## As a native server
@@ -89,7 +90,7 @@ const program = { main: { source, deps: ['host'] } }
 const engine = new Native('work/native', 'work/library.pack', program, { jobs: 2, seconds: 25 })
 
 const answers = { name: 'Zoë', times: '2' }
-const text = await engine.run(program, async (question) => answers[question])
+const text = await engine.run(program, async (question) => Object.hasOwn(answers, question) ? answers[question] : '')
 engine.close()
 ```
 
@@ -152,6 +153,10 @@ A program can have several packages, and some can be yours. Each reaches only th
 
 `theirs` can now call `shapes.circle(5.0)`, if you wrote that, and can't ask you anything else.
 
+`deps` limit the names that a package writes. A value that one of your functions returns still has its methods, whichever package its type is from, so return no value whose methods the program mustn't call.
+
+An error shows source lines and values only of the entry's package, `main`. It still names the functions of yours that it went through, with their lines.
+
 ## What keeps a program in
 
 These hold for every way of running it:
@@ -159,6 +164,7 @@ These hold for every way of running it:
 - **Capabilities:** Blood's checker refuses a package that uses what it wasn't given, and a program's packages are given nothing.
 - **Packages:** every name that the compiler bound is checked against `deps`. `inblood` does this itself, as Blood 0.0.25 doesn't.
 - **The interpreter:** it runs the program's code as data. No machine code is made from it.
+- **Sizes:** from JavaScript, a packed program, its result and each question may have 64 MB.
 - **Limits:** 400 million steps, 20 million allocations and 256 MB. From Blood you can set your own `Limits`. They don't cover checking the source, or all of the interpreter's own memory.
 
 That's a whole compiler, so expect it to have holes. What stops a program that finds one depends on the way:

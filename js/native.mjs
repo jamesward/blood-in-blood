@@ -5,7 +5,7 @@ import { Socket } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
-import { packed, Wrong } from './inblood.mjs'
+import { MOST, packed, Wrong } from './inblood.mjs'
 
 export class Native {
   #next = 0
@@ -52,24 +52,32 @@ export class Native {
     const ended = new Promise((done) => this.#ended.set(out, done)).then((said) => { how = said; closeSync(held) })
     this.server.stdin.write(`${at} ${out} ${into}\n`)
     try {
-      let said = Buffer.alloc(0), size = -1, code = 0
+      // The parts are joined only when all has come: joining each to the ones before costs this process time
+      // that grows with the square of what the program says.
+      let parts = [], have = 0, size = -1, code = 0, over = false
       for await (const part of from) {
-        said = Buffer.concat([said, part])
+        // Read to the end, so that the process isn't left waiting to write.
+        if (over) continue
+        parts.push(part); have += part.length
         if (size < 0) {
-          const line = said.indexOf(10)
-          if (line < 0) continue
+          const said = Buffer.concat(parts), line = said.indexOf(10)
+          parts = [said]
+          if (line < 0 && have <= 32) continue
           ;[code, size] = said.subarray(0, line).toString().split(' ').map(Number)
-          said = said.subarray(line + 1)
+          if (line < 0 || !(size >= 0)) throw new Error("inblood is broken: that's no reply")
+          if (size > MOST) { over = true; parts = []; continue }
+          parts = [said.subarray(line + 1)]; have = parts[0].length
         }
-        if (said.length < size) continue
-        const text = said.subarray(0, size).toString()
-        said = said.subarray(size); size = -1
+        if (have < size) continue
+        const said = Buffer.concat(parts), text = said.subarray(0, size).toString()
+        parts = [said.subarray(size)]; have = parts[0].length; size = -1
         if (code === 1) return text
         if (code === 2) throw new Wrong(text)
         if (code !== 3) throw new Error(`inblood is broken: ${text}`)
         const answer = Buffer.from(await ask(text))
         to.write(`${answer.length}\n`); to.write(answer)
       }
+      if (over) throw new Wrong('The program said too much.')
       if (how === 'signal 14' || how === 'signal 24') throw new Wrong('The program took too long.')
       throw new Error(`the process said nothing more: ${how}`)
     } finally {

@@ -34,3 +34,12 @@ Follow the `zen-of-projects` Skill (its "Blood Projects" section); this file rec
 - `check_next` has to refuse all that `check` does. What an edit leaves as it was isn't checked again, so anything that a check depends on beside the source has to be compared with the base, as `deps` are.
 - Nothing is added to what `jail.c` allows without a reason beside it and a line in `jail/test.sh`.
 - A fault of the program is `Wrong`, with a message for its author. A fault of this library is `Broken`. Never swap them.
+
+## Hostile input
+
+The attacker writes the packages' source and so chooses the questions, the result and the errors.
+
+- `js/` holds nothing that grows with the square of what a program says, and takes no more than `MOST` bytes of it. What it gives the WebAssembly module it frees.
+- The jail reads only fd 0 and writes only fds 1 and 2: fd 2 is the host's.
+- An error shows source and values only of the entry's package.
+- Still open: the WebAssembly module's memory still grows by a few MB for each large program, so a long-lived host should make a new engine now and then; checking the source has no limit of its own in WebAssembly, where there's no clock; a host has to limit the number of questions it answers; `deps` don't cover method calls on values that a dep returns.

@@ -29,6 +29,8 @@ int main(void) {
   IS("memory") { char *volatile p = malloc(4000000000u); jail_say(1, p ? "some" : "none", 4); }
   IS("files") { char c; jail_say(1, read(spare, &c, 1) == 1 ? "some" : "none", 4); }
   IS("spin") for (volatile int k = 0;; k++) {}
+  IS("stderr") { char c; jail_say(1, read(2, &c, 1) == 1 ? "some" : "none", 4); }
+  IS("stdin") jail_say(1, write(0, "x", 1) == 1 ? "some" : "none", 4);
   IS("open") open("/etc/passwd", O_RDONLY);
   IS("socket") syscall(SYS_socket, 2, 1, 0);
   IS("exec") execl("/bin/true", "true", NULL);

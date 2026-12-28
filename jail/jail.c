@@ -82,8 +82,13 @@ static void lock_in(void) {
       RULE(BPF_JMP | BPF_JEQ | BPF_K, SYS_mmap, 0, 4), LOAD(args[2]),
       RULE(BPF_JMP | BPF_JSET | BPF_K, 4 /* PROT_EXEC */, 0, 1), END(SECCOMP_RET_KILL_PROCESS), END(SECCOMP_RET_ALLOW),
       ALLOW(brk), ALLOW(munmap), ALLOW(mremap), ALLOW(madvise), ALLOW(futex),
-      // Only its input, its output and standard error are open.
-      ALLOW(read), ALLOW(write),
+      // It reads only its input, and writes only its output and standard error. Standard error is the server's,
+      // and may be a terminal or a file that can be read too.
+      RULE(BPF_JMP | BPF_JEQ | BPF_K, SYS_read, 0, 4), LOAD(args[0]),
+      RULE(BPF_JMP | BPF_JEQ | BPF_K, 0, 0, 1), END(SECCOMP_RET_ALLOW), END(SECCOMP_RET_KILL_PROCESS),
+      RULE(BPF_JMP | BPF_JEQ | BPF_K, SYS_write, 0, 5), LOAD(args[0]),
+      RULE(BPF_JMP | BPF_JEQ | BPF_K, 1, 1, 0), RULE(BPF_JMP | BPF_JEQ | BPF_K, 2, 0, 1),
+      END(SECCOMP_RET_ALLOW), END(SECCOMP_RET_KILL_PROCESS),
       ALLOW(rt_sigprocmask), ALLOW(rt_sigreturn), ALLOW(sigaltstack), ALLOW(clock_gettime), ALLOW(exit), ALLOW(exit_group),
       END(SECCOMP_RET_KILL_PROCESS)};
   struct sock_fprog filter = {sizeof rules / sizeof *rules, rules};
