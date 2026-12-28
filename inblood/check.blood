@@ -11,6 +11,13 @@ pub struct Program {
     /// A function that takes nothing and returns a `str`, and the package that it's in.
     entry_package: str = "main"
     entry: str = "main.run"
+    /// The packages besides the entry's whose source and values an error may show: those of the program's
+    /// author. The others' it only names, as they can be the host's.
+    shown: Vec<str> = []
+    /// The most bytes of source that all packages may have, and the most tokens. Checking has no limit of
+    /// its own: it takes about 25 times the source's size in memory, and many more for a long list.
+    bytes: u64 = 1_048_576
+    tokens: u64 = 100_000
 }
 
 /// What the program did wrong, for its author.
@@ -22,7 +29,8 @@ pub struct Checked {
     priv module: compiler.BirModule
     priv sites: blood.drive.ImportSites
     priv names: Map<str, blood_core.DefName>
-    priv author: str
+    /// The packages whose source and values an error may show.
+    priv shown: Vec<str>
 }
 
 priv fn user_package(name: str, deps: Vec<str>) -> blood.PkgMeta {
@@ -37,15 +45,21 @@ priv fn source_unit(name: str, source: str) -> blood.ingest.DeltaOp {
 }
 
 /// The packages of a program, each as its name and those that it may use, with spaces between, and then
-/// its source, packed as `pack` does. The entry is `main.run` in `main`.
+/// its source, packed as `pack` does. The entry is `main.run` in `main`. `/shown` among those it may use
+/// puts the package in `shown`.
 pub fn Program.unpacked(packed: [u8]) -> Program fails { Broken } {
     let packages: Vec<Package> = []
+    let shown: Vec<str> = []
     for (head, source) in unpack(packed)? {
         let words = head.split(" ")
-        packages.push(Package { name: words[0].clone(), source: std.text.from_utf8_lossy(source), deps: [words[i].clone() for i in 1..words.len()] })
+        let deps: Vec<str> = []
+        for i in 1..words.len() { if words[i] == SHOWN { shown.push(words[0].clone()) } else { deps.push(words[i].clone()) } }
+        packages.push(Package { name: words[0].clone(), source: std.text.from_utf8_lossy(source), deps })
     }
-    Program { packages }
+    Program { packages, shown }
 }
+
+priv const SHOWN: str = "/shown"
 
 /// Checks the program: names, types, capabilities. Runs none of it but its constants, which have a
 /// limit of their own.
@@ -132,6 +146,7 @@ priv fn first(program: Program) -> First needs { std.sys.Fs, std.sys.Process } f
 
 /// Checks what the store doesn't have yet. `prefix` is the library, for a store that's empty.
 priv fn round(mut state: blood.query.ResidentState, move owner: blood.store_v2.Session, program: Program, mounted: Mounted, move prefix: Option<blood.store_v2.StdGenesis>) -> Checked needs { std.sys.Fs, std.sys.Process } fails { Wrong, std.sys.IoError, blood.store_v2.DiskFault, blood.query.QueryFault, blood.drive.CloseFault, Broken, blood.eval.Gap } {
+    sized(program)?
     let std_meta = std_meta_of()
     let pkgs: Vec<blood.PkgMeta> = [std_meta, user_package("host", [])]
     let names: Map<blood.PackageId, str> = Map.new()
@@ -202,7 +217,35 @@ priv fn round(mut state: blood.query.ResidentState, move owner: blood.store_v2.S
     entry_shape(program, closed)?
     let module = link_test_main(closed)?
     cs.into_resident(mut state)
-    Checked { sources: [(p.name.clone(), p.source.clone()) for p in program.packages], module, sites, names: known, author: program.entry_package.clone() }
+    let shown = program.shown.clone()
+    shown.push(program.entry_package.clone())
+    Checked { sources: [(p.name.clone(), p.source.clone()) for p in program.packages], module, sites, names: known, shown }
+}
+
+/// Refuses a program that's more than `bytes` and `tokens` allow, before the checker reads it.
+priv fn sized(program: Program) fails { Wrong } {
+    let bytes: u64 = 0
+    for p in program.packages { bytes += p.source.len() }
+    if bytes > program.bytes { fail Wrong { text: "The program is too big: it may have ${program.bytes} bytes." } }
+    let tokens: u64 = 0
+    for p in program.packages {
+        // What the lexer refuses, the checker says better, and it reads no further.
+        let lexed = blood.parse_lex_for_parse(p.source) ?? continue
+        for t in lexed { tokens += if t.kind is .Quoted && t.text.contains("$") { words(t.text) } else { 1 } }
+        if tokens > program.tokens { fail Wrong { text: "The program is too big: it may have ${program.tokens} tokens." } }
+    }
+}
+
+/// About as many tokens as the holes of a string have, and some for the text between them.
+priv fn words(text: str) -> u64 {
+    let n: u64 = 1
+    let inside = false
+    for b in std.bytes.of_str(text) {
+        let word = blood.lex_word_byte(b)
+        if word && !inside { n += 1 } else if !word && b != ' ' { n += 1 }
+        inside = word
+    }
+    n
 }
 
 /// Refuses an entry that isn't a plain function: the linker refuses some of these as if it were at fault.

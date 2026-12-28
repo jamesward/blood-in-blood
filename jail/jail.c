@@ -35,7 +35,7 @@
 #error "the filter knows x86-64 and arm64"
 #endif
 
-struct jail_limits jail_limits = {1, 25, 1100000000};
+struct jail_limits jail_limits = {1, 25, 1100000000, 1048576, 100000};
 
 int jail_inside = 0;
 
@@ -188,6 +188,9 @@ uint64_t jail_hear(void) {
   hear_all(held, held_size = size);
   return size;
 }
+
+uint64_t jail_source(void) { return jail_limits.source; }
+uint64_t jail_tokens(void) { return jail_limits.tokens; }
 
 void jail_read(uint8_t *out, size_t n) { memcpy(out, held, n < held_size ? n : held_size); }
 

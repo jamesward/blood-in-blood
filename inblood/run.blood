@@ -177,7 +177,7 @@ priv fn failure(run: Run, m: compiler.BirModule, seen: blood.eval.TraceCapture, 
         text.push("\nin ${blood.declared_join(def.ns.clone(), def.label.clone())}")
         // The message is for the program's author, who may not see the source or the values of the other
         // packages: some can be the host's.
-        let shown = def.pkg == run.checked.author
+        let shown = run.checked.shown.contains(def.pkg)
         if blood.diag.resolve_store_site(place, .Expr { id: frame.origin }) is .Some(at) {
             text.push(" at ${blood.diag.format_resolved_location(at)}")
             for (name, source) in run.checked.sources {

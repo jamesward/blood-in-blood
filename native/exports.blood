@@ -8,7 +8,7 @@ namespace native;
 pub fn native_serve(library: [u8], base: [u8]) -> bool needs { jail.C } {
     provide { inblood.Next.Jailed } {
         try {
-            let run = inblood.check_next(inblood.Library.of(library)?, inblood.Program.unpacked(base)?)?.start(inblood.Limits {})
+            let run = inblood.check_next(inblood.Library.of(library)?, jail.sized(inblood.Program.unpacked(base)?))?.start(inblood.Limits {})
             loop {
                 match run.go()? {
                     .Done(text) => { jail.say(1, text); return true }

@@ -13,7 +13,10 @@ export const MOST = 64 << 20
  */
 export const PROGRAM = 1 << 20
 
-/** The module's memory never shrinks, and grows a little with each program: past this many bytes, the next run has a new instance. */
+/** The most tokens that a program's source may have, unless the engine is given another `tokens`. A long list costs more than its size. */
+export const TOKENS = 100_000
+
+/** The module's memory never shrinks, and its free memory is in pieces, so it grows now and then: past this many bytes, the next run has a new instance. */
 export const RENEW = 1 << 30
 
 export class Inblood {
@@ -21,12 +24,12 @@ export class Inblood {
 
   /**
    * `module` is a WebAssembly.Module of inblood.wasm, and `library` the bytes of library.pack. `program` is the
-   * most bytes that a packed program may have, `questions` the most that a program may ask, and `renew` the size
-   * of memory that makes a new instance.
+   * most bytes that a packed program may have, `tokens` the most tokens, `questions` the most that a program may
+   * ask, and `renew` the size of memory that makes a new instance.
    */
-  constructor(module, library, { program = PROGRAM, questions = Infinity, renew = RENEW } = {}) {
+  constructor(module, library, { program = PROGRAM, tokens = TOKENS, questions = Infinity, renew = RENEW } = {}) {
     if (!(program <= MOST)) throw new Error(`a program may have at most ${MOST} bytes`)
-    Object.assign(this, { module, library, program, questions, renew })
+    Object.assign(this, { module, library, program, tokens, questions, renew })
     this.#open()
   }
 
@@ -40,7 +43,8 @@ export class Inblood {
 
   /**
    * Runs `main.run` of the package `main`, and returns its text. `packages` has for each name its
-   * `source` and `deps`. `ask` answers a question of `host.ask` with a string, or a promise of one.
+   * `source` and `deps`, and `shown: true` for one besides `main` whose source and values an error may show.
+   * `ask` answers a question of `host.ask` with a string, or a promise of one.
    */
   async run(packages, ask = () => { throw new Error('the program asks, and nobody answers') }) {
     // Two at once would share the answers.
@@ -58,7 +62,7 @@ export class Inblood {
   async #run(program, ask) {
     // As a u64: Infinity is all of them.
     const questions = BigInt.asUintN(64, this.questions === Infinity ? -1n : BigInt(this.questions))
-    this.#give((handle, at, size) => this.wasm.inblood_start(handle, at, size, questions), program)
+    this.#give((handle, at, size) => this.wasm.inblood_start(handle, at, size, questions, BigInt(this.program), BigInt(this.tokens)), program)
     for (;;) {
       const code = this.wasm.inblood_step(this.handle)
       if (code === 0) continue
@@ -97,10 +101,10 @@ export class Inblood {
 
 /** A program, as `inblood.Program.unpacked` takes it. */
 export const packed = (packages, most = MOST) => {
-  const out = pack(Object.entries(packages).flatMap(([name, { source, deps = [] }]) => {
-    // A space would make a name into a name and a package that it may use.
+  const out = pack(Object.entries(packages).flatMap(([name, { source, deps = [], shown = false }]) => {
+    // A space would make a name into a name and a package that it may use, and a slash into `/shown`.
     for (const n of [name, ...deps]) if (!/^[^\s\/\\]+$/.test(n)) throw new Wrong(`A package can't be named ${JSON.stringify(n)}.`)
-    return [[name, ...deps].join(' '), source]
+    return [[name, ...deps, ...(shown ? ['/shown'] : [])].join(' '), source]
   }))
   if (out.length > most) throw new Wrong(`The program is too big: it may have ${most} bytes.`)
   return out

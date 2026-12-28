@@ -144,6 +144,17 @@ test("an error shows no source or values of a package that isn't the entry's", a
   })
 })
 
+test('an error shows the source and values of a package that the host says is shown', async () => {
+  // As hey3d has it: the host's entry calls the author's package, which fails.
+  const model = { source: 'namespace model\npub fn model.build() -> u64 {\n    let sides: u64 = 4\n    let v: Vec<u64> = [sides]\n    v[sides]\n}\n', shown: true }
+  const program = { model, main: { source: 'namespace main\npub fn main.run() -> str { "${model.build()}" }\n', deps: ['model'] } }
+  await wrong(program, 'in model.build at model/model.blood:5', '5 |     v[sides]', 'sides = 4')
+  await assert.rejects(run({ ...program, model: { ...model, shown: false } }), (e) => {
+    assert(e instanceof Wrong && e.message.includes('model/model.blood:5') && !e.message.includes('v[sides]') && !e.message.includes('sides = 4'), e.message)
+    return true
+  })
+})
+
 test('a package name adds no dep, and takes no other package', async () => {
   const source = 'namespace main\npub fn main.run() -> str { host.ask("x") }\n'
   for (const name of ['main host', 'a/../b', '']) await wrong({ [name]: { source } }, "can't be named")
@@ -155,6 +166,20 @@ test('a program that is too big is wrong, and the biggest result comes through',
   await wrong(body('""' + ' '.repeat(1 << 20)), 'too big')
   assert.throws(() => new Inblood(module, library, { program: MOST + 1 }), /at most/)
   assert.equal((await run(body('let s = "x"\nfor _ in 0..26u64 { s.push(s.clone()) }\ns'))).length, 64 << 20)
+})
+
+// Checking has no limit of its own, and a long list costs it much more than its size.
+test('a program with too many tokens is wrong before it is checked, and a host can allow more of both', async () => {
+  const list = (n) => body(`let v: Vec<u64> = [${'1, '.repeat(n)}1]\n"\${v.len()}"`)
+  await wrong(list(60_000), 'too big', '100000 tokens')
+  // Holes in a string count too.
+  await wrong(body(`"\${${'1 + '.repeat(60_000)}1}"`), 'too big', '100000 tokens')
+  const make = (options) => native ? new Native(at('work/native').pathname, at('work/library.pack').pathname, body('""'), options) : new Inblood(module, library, options)
+  const roomy = make({ program: 2 << 20, tokens: 20 }), wide = ' '.repeat(3 << 19)
+  try {
+    assert.equal(await roomy.run(body(`""${wide}`)), '')
+    await assert.rejects(roomy.run(body('let a: u64 = 1\nlet b = a + 2\n"${b}"')), (e) => e instanceof Wrong && e.message.includes('20 tokens'))
+  } finally { roomy.close?.() }
 })
 
 test('asks no more questions than the host answers', async () => {
@@ -232,6 +257,15 @@ test('a server that ended says why, and nobody waits for it', { skip: !native },
   const none = new Native(at('work/native').pathname, at('work/library.pack').pathname, body('nothing'))
   for (const _ of ['before it ended', 'after']) await assert.rejects(none.run(body('""')), (e) => !(e instanceof Wrong) && e.message.includes('unbound_name'))
   none.close()
+})
+
+test('checking a program counts in its time', { skip: !native }, async () => {
+  const quick = new Native(at('work/native').pathname, at('work/library.pack').pathname, body('""'), { seconds: 1 })
+  // About 2 seconds to check, and it never runs the list.
+  const slow = main(`namespace main\nfn list() -> Vec<u64> { [${'1, '.repeat(49_000)}1] }\npub fn main.run() -> str { if 1u64 == 2 { "\${list().len()}" } else { "checked" } }\n`)
+  try {
+    await assert.rejects(quick.run(slow), (e) => e instanceof Wrong && e.message.includes('too long'))
+  } finally { quick.close() }
 })
 
 test('a program that takes too long, or waits too long for an answer, is stopped', { skip: !native }, async () => {

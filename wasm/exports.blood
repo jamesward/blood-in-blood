@@ -12,12 +12,14 @@ pub fn inblood_open(library: [u8]) -> u64 {
 
 /// Takes a program, and forgets the one before: for each package its name and those it may
 /// use, with spaces between, then its source, packed as `inblood.pack` does. `questions` is how many
-/// the host answers.
+/// the host answers, and `bytes` and `tokens` those of `inblood.Program`.
 @export("inblood_start")
-pub fn inblood_start(handle: u64, program: [u8], questions: u64) -> bool {
+pub fn inblood_start(handle: u64, program: [u8], questions: u64, bytes: u64, tokens: u64) -> bool {
     let .Some(d) = std.hot.try_box_take<Desk>(handle) else { return false }
     defer { std.hot.box_put<Desk>(handle, move d) }
     d.program = inblood.Program.unpacked(program) ?? return false
+    d.program.bytes = bytes
+    d.program.tokens = tokens
     d.limits = inblood.Limits { questions }
     d.run = .None
     true
