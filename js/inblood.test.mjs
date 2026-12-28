@@ -260,9 +260,10 @@ test('a server that ended says why, and nobody waits for it', { skip: !native },
 })
 
 test('checking a program counts in its time', { skip: !native }, async () => {
-  const quick = new Native(at('work/native').pathname, at('work/library.pack').pathname, body('""'), { seconds: 1 })
-  // About 2 seconds to check, and it never runs the list.
-  const slow = main(`namespace main\nfn list() -> Vec<u64> { [${'1, '.repeat(49_000)}1] }\npub fn main.run() -> str { if 1u64 == 2 { "\${list().len()}" } else { "checked" } }\n`)
+  // More tokens than the default allows, so that checking takes several seconds even on a fast machine.
+  const quick = new Native(at('work/native').pathname, at('work/library.pack').pathname, body('""'), { seconds: 1, tokens: 1_000_000 })
+  // About 6 seconds to check here (2 s for 49,000 values was under a second in CI), and it never runs the list.
+  const slow = main(`namespace main\nfn list() -> Vec<u64> { [${'1, '.repeat(150_000)}1] }\npub fn main.run() -> str { if 1u64 == 2 { "\${list().len()}" } else { "checked" } }\n`)
   try {
     await assert.rejects(quick.run(slow), (e) => e instanceof Wrong && e.message.includes('too long'))
   } finally { quick.close() }
