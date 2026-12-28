@@ -16,12 +16,7 @@ pub fn inblood_open(library: [u8]) -> u64 {
 pub fn inblood_start(handle: u64, program: [u8]) -> bool {
     let .Some(d) = std.hot.try_box_take<Desk>(handle) else { return false }
     defer { std.hot.box_put<Desk>(handle, move d) }
-    let packages: Vec<inblood.Package> = []
-    for (head, source) in inblood.unpack(program) ?? return false {
-        let words = head.split(" ")
-        packages.push(inblood.Package { name: words[0].clone(), source: std.text.from_utf8_lossy(source), deps: [words[i].clone() for i in 1..words.len()] })
-    }
-    d.program = inblood.Program { packages }
+    d.program = inblood.Program.unpacked(program) ?? return false
     d.run = .None
     true
 }

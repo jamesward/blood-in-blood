@@ -1,0 +1,24 @@
+/// `inblood` as a Linux program: main.c calls this, and js/native.mjs is a host of it.
+namespace native;
+
+/// Checks the program `base`, and then waits for others: each runs in a process of its own, from which
+/// this returns. What it says has the codes of `inblood_step` in wasm/exports.blood. False when it
+/// never got to where it waits.
+@export("native_serve")
+pub fn native_serve(library: [u8], base: [u8]) -> bool needs { jail.C } {
+    provide { inblood.Next.Jailed } {
+        try {
+            let run = inblood.check_next(inblood.Library.of(library)?, inblood.Program.unpacked(base)?)?.start(inblood.Limits {})
+            loop {
+                match run.go()? {
+                    .Done(text) => { jail.say(1, text); return true }
+                    .Asks(question) => { jail.say(3, question); run.answer(jail.hear()) }
+                }
+            }
+        } catch {
+            inblood.Wrong { text } => jail.say(2, text)
+            inblood.Broken { at } => jail.say(4, at)
+        }
+    }
+    true
+}

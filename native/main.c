@@ -1,0 +1,42 @@
+// native LIBRARY.pack BASE.pack [JOBS [SECONDS]]: runs programs that nobody trusts, each in a process that's locked
+// in. jail/jail.c has how to ask for one. BASE is a small program that saves the others time.
+#define _GNU_SOURCE
+#include "../jail/jail.h"
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+bool native_serve(const uint8_t *library, size_t library_size, const uint8_t *base, size_t base_size);
+uint32_t blood_last_trap_code(void);
+void jail_say(uint32_t code, const char *text, size_t n);
+
+static uint8_t *file(const char *path, size_t *n) {
+  FILE *f = fopen(path, "rb");
+  if (!f || fseek(f, 0, SEEK_END)) { perror(path); exit(70); }
+  *n = ftell(f); rewind(f);
+  uint8_t *all = malloc(*n + 1);
+  if (!all || fread(all, 1, *n, f) != *n) { perror(path); exit(70); }
+  fclose(f);
+  return all;
+}
+
+int main(int count, char **args) {
+  if (count < 3) { fprintf(stderr, "native LIBRARY.pack BASE.pack [JOBS [SECONDS]]\n"); return 64; }
+  // Programs can't see this process's environment, if it has none. The first is needed: a second thread
+  // doesn't survive a fork. The others give memory back that's no longer used.
+  static char *env[] = {"BLOOD_THREADS=1", "MALLOC_TRIM_THRESHOLD_=1000000", "MALLOC_MMAP_THRESHOLD_=131072", NULL};
+  extern char **environ;
+  if (!environ[0] || strcmp(environ[0], env[0])) { execve("/proc/self/exe", args, env); perror("execve"); return 70; }
+  if (count > 3) jail_limits.jobs = atoi(args[3]);
+  if (count > 4 && atoi(args[4]) > 0) jail_limits.seconds = atoi(args[4]);
+  size_t library_size, base_size;
+  uint8_t *library = file(args[1], &library_size), *base = file(args[2], &base_size);
+  if (native_serve(library, library_size, base, base_size)) _exit(jail_inside ? 0 : 70);
+  // Blood stops a program with a trap when there's no more memory, and then returns false.
+  char text[80];
+  jail_say(5, text, snprintf(text, sizeof text, "stopped, with Blood's trap %u", blood_last_trap_code()));
+  _exit(jail_inside ? 0 : 70);
+}

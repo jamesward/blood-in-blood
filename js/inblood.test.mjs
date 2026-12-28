@@ -1,13 +1,20 @@
 // node --test js/inblood.test.mjs   (after ./build.sh)
+// ENGINE=native node --test js/inblood.test.mjs   (after NATIVE=1 ./build.sh): the same of the native engine.
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { Inblood, Wrong } from './inblood.mjs'
+import { Native } from './native.mjs'
 
 const at = (path) => new URL('../' + path, import.meta.url)
-const module = new WebAssembly.Module(readFileSync(at('work/inblood.wasm'))), library = readFileSync(at('work/library.pack'))
+const native = process.env.ENGINE === 'native'
+const module = native ? null : new WebAssembly.Module(readFileSync(at('work/inblood.wasm'))), library = native ? null : readFileSync(at('work/library.pack'))
 const main = (source, deps = ['host']) => ({ main: { source, deps } })
-const run = (packages, ask) => new Inblood(module, library).run(packages, ask)
+// One server for all: what one program does mustn't show in the next.
+const server = native ? new Native(at('work/native').pathname, at('work/library.pack').pathname, main('namespace main\npub fn main.run() -> str { "base ${1u64}" }\n'), { jobs: 4 }) : null
+if (server) test.after(() => server.close())
+const engine = () => server ?? new Inblood(module, library)
+const run = (packages, ask) => engine().run(packages, ask)
 const body = (lines) => main(`namespace main\npub fn main.run() -> str {\n${lines}\n}\n`)
 const wrong = (packages, ...words) => assert.rejects(run(packages), (e) => {
   assert(e instanceof Wrong, String(e))
@@ -15,7 +22,7 @@ const wrong = (packages, ...words) => assert.rejects(run(packages), (e) => {
   return true
 })
 
-test('imports nothing', () => assert.deepEqual(WebAssembly.Module.imports(module), []))
+test('imports nothing', { skip: native }, () => assert.deepEqual(WebAssembly.Module.imports(module), []))
 
 test('the README example', async () => {
   const asked = []
@@ -25,7 +32,7 @@ test('the README example', async () => {
 })
 
 test('one instance runs one program after another, a wrong one too', async () => {
-  const engine = new Inblood(module, library)
+  const engine = server ?? new Inblood(module, library)
   assert.equal(await engine.run(body('"${6u64 * 7}"')), '42')
   await assert.rejects(engine.run(body('nothing')), Wrong)
   assert.equal(await engine.run(body('host.ask("")'), () => ''), '')

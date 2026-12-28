@@ -1,0 +1,7 @@
+Package {
+    name: "native"
+    src: "."
+    deps: [Dep { name: "inblood", caps: [.Net] }, Dep { name: "jail", caps: [.Net], allow_ffi: true }]
+    caps: [.Net]
+    ffi: Ffi { symbols: ["native_*"] }
+}

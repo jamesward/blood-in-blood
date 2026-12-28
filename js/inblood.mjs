@@ -19,9 +19,7 @@ export class Inblood {
    * `source` and `deps`. `ask` answers a question of `host.ask` with a string, or a promise of one.
    */
   async run(packages, ask = () => { throw new Error('the program asks, and nobody answers') }) {
-    const parts = []
-    for (const [name, { source, deps = [] }] of Object.entries(packages)) parts.push([name, ...deps].join(' '), source)
-    this.wasm.inblood_start(this.handle, ...this.#put(pack(parts)))
+    this.wasm.inblood_start(this.handle, ...this.#put(packed(packages)))
     for (;;) {
       const code = this.wasm.inblood_step(this.handle)
       if (code === 0) continue
@@ -47,6 +45,9 @@ export class Inblood {
     return out + all.decode()
   }
 }
+
+/** A program, as `inblood.Program.unpacked` takes it. */
+export const packed = (packages) => pack(Object.entries(packages).flatMap(([name, { source, deps = [] }]) => [[name, ...deps].join(' '), source]))
 
 const pack = (parts) => {
   const all = parts.map((p) => bytes.encode(p)), out = new Uint8Array(all.reduce((sum, p) => sum + 4 + p.length, 0)), view = new DataView(out.buffer)

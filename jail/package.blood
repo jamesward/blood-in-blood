@@ -1,0 +1,7 @@
+Package {
+    name: "jail"
+    src: "."
+    deps: [Dep { name: "inblood", caps: [.Net] }]
+    caps: [.Net]
+    ffi: Ffi { symbols: ["jail_*"], linux: Link { c_sources: ["jail.c"] } }
+}
