@@ -10,6 +10,9 @@ import { packed, Wrong } from './inblood.mjs'
 export class Native {
   #next = 0
   #ended = new Map()
+  // Why the server is gone, once it is.
+  #gone = ''
+  #said = []
 
   /** `base` is a small program like those to come, as `run` takes it. */
   constructor(path, library, base, { jobs = 1, seconds = 25 } = {}) {
@@ -18,14 +21,25 @@ export class Native {
     this.server = spawn(path, [library, join(this.dir, 'base'), String(jobs), String(seconds)], { stdio: ['pipe', 'pipe', 'inherit'] })
     createInterface({ input: this.server.stdout }).on('line', (line) => {
       const [out, how, n] = line.split(' ')
-      this.#ended.get(out)?.(`${how} ${n}`)
+      // It says so when it can't check the base.
+      if (!this.#ended.has(out)) { if (line !== 'ready') this.#said.push(line); return }
+      this.#ended.get(out)(`${how} ${n}`)
       this.#ended.delete(out)
     })
-    this.server.on('exit', () => { for (const end of this.#ended.values()) end('the server ended'); this.#ended.clear() })
+    this.server.stdin.on('error', () => {})
+    this.server.on('error', (e) => this.#end(e.message))
+    this.server.on('close', () => this.#end(['the server ended', ...this.#said].join('\n')))
   }
 
-  /** As `Inblood.run`, but many may run at once. */
+  #end(why) {
+    this.#gone ||= why
+    for (const end of this.#ended.values()) end(this.#gone)
+    this.#ended.clear()
+  }
+
+  /** As `Inblood.run`, but many may run at once. When the server is gone, make a new `Native`. */
   async run(packages, ask = () => { throw new Error('the program asks, and nobody answers') }) {
+    if (this.#gone) throw new Error(this.#gone)
     const at = join(this.dir, String(this.#next++)), out = at + '.out', into = at + '.in'
     writeFileSync(at, packed(packages))
     execFileSync('mkfifo', [out, into])

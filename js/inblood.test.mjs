@@ -136,3 +136,20 @@ test('programs that run at once are kept apart', { skip: !native }, async () => 
   const said = await Promise.all([...Array(12).keys()].map((n) => run(n % 4 === 3 ? body('nothing') : body(`host.ask("${n}")`), async (q) => `<${q}>`).catch((e) => e instanceof Wrong ? 'wrong' : String(e))))
   assert.deepEqual(said, [...Array(12).keys()].map((n) => n % 4 === 3 ? 'wrong' : `<${n}>`))
 })
+
+test('a server that ended says why, and nobody waits for it', { skip: !native }, async () => {
+  const none = new Native(at('work/native').pathname, at('work/library.pack').pathname, body('nothing'))
+  for (const _ of ['before it ended', 'after']) await assert.rejects(none.run(body('""')), (e) => !(e instanceof Wrong) && e.message.includes('unbound_name'))
+  none.close()
+})
+
+test('a program that takes too long, or waits too long for an answer, is stopped', { skip: !native }, async () => {
+  const quick = new Native(at('work/native').pathname, at('work/library.pack').pathname, body('""'), { jobs: 2, seconds: 1 })
+  const late = (e) => e instanceof Wrong && e.message.includes('too long')
+  try {
+    await Promise.all([
+      assert.rejects(quick.run(body('let n: u64 = 0\nwhile n != 1 { n = (n + 2) % 1_000_000 }\n""')), late),
+      assert.rejects(quick.run(body('host.ask("x")'), () => new Promise((done) => setTimeout(done, 7000, 'late'))), late),
+    ])
+  } finally { quick.close() }
+})

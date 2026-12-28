@@ -1,8 +1,8 @@
 # blood-in-blood
 
-Runs [Blood](https://github.com/anomalyco/blood) source that you don't trust, without a container or a virtual machine: from Blood, in WebAssembly, or on Linux in processes that lock themselves in.
+Runs [Blood](https://github.com/anomalyco/blood) source that you don't trust, without a container or a virtual machine.
 
-The compiler's own front end checks the source, and its interpreter runs it. The program gets no capabilities, so it has no files, network, C or raw memory. The one thing it can do is ask you:
+The program gets no files, network, C or raw memory. All it can do is compute, return a text, and ask you questions:
 
 ```blood
 namespace main
@@ -16,43 +16,89 @@ pub fn main.run() -> str {
 }
 ```
 
-It's an experiment. It has had no security review: read [What keeps a program in](#what-keeps-a-program-in) first.
+You decide what a question means: `name` here could read a database, or draw a shape. The program sees only your answer.
+
+Inside are the front end of Blood's own compiler, which checks the source, and its interpreter, which runs it.
+
+**This is an experiment, and has had no security review.** Read [What keeps a program in](#what-keeps-a-program-in) before you rely on it.
+
+## Three ways to run it
+
+| | Runs on | Smallest program | What keeps it in, if the checker or the interpreter has a bug |
+|---|---|---|---|
+| [WebAssembly](#in-webassembly) | Browsers, Node, any WebAssembly host | 1.8 s | The module, which imports nothing |
+| [Native server](#as-a-native-server) | Linux | 0.3 s | The Linux kernel: each program has a process of its own, locked in with seccomp |
+| [Blood library](#from-blood) | Wherever Blood does | | **Nothing** |
+
+For source from strangers, take one of the first two. WebAssembly is the thicker wall, and the native server the faster one. The times are from a 4-core cloud machine, after the engine has started.
 
 ## Build
 
 ```bash
-./build.sh             # NATIVE=1 also builds `native`, and NO_WASM=1 leaves out `inblood.wasm`
+NATIVE=1 ./build.sh
 ```
 
-This needs Blood 0.0.25, git, Python 3, Clang, `wasm-ld-18` for WebAssembly, and about 16 GB of memory. It takes about 8 minutes, and `native` about 4 more. It writes to `work/`:
+| Needs | |
+|---|---|
+| Blood 0.0.25, git, Python 3, Clang | always |
+| `wasm-ld-18` | for WebAssembly. `NO_WASM=1` leaves it out |
+| Linux | for the native server. Without `NATIVE=1` it's left out |
+| 16 GB of memory, about 12 minutes | 8 minutes without the native server |
 
-- `inblood.wasm`: the checker and the interpreter, for a WebAssembly host. It has no imports.
-- `library.pack`: Blood's standard library, already checked.
-- `demo`: a command that runs a program: `work/demo run work/library.pack examples/greet.blood`.
-- `native`: a server for Linux that runs each program in a process of its own. See [Natively](#natively).
+There's nothing to install: the compiler isn't published as a package, so `build.sh` clones it, and builds these in `work/`:
 
-## From JavaScript
+- `library.pack`: Blood's standard library, already checked. All three ways need it.
+- `inblood.wasm`: the WebAssembly module.
+- `native`: the native server.
+- `demo`: a command to try it with. It prints each question, and reads the answers from standard input:
+
+```console
+$ printf 'Zoë\n2\n' | work/demo run work/library.pack examples/greet.blood
+? name
+? times
+Hello, Zoë! Hello, Zoë!
+```
+
+## In WebAssembly
 
 ```js
+import { readFileSync } from 'node:fs'
 import { Inblood, Wrong } from './js/inblood.mjs'
 
-const engine = new Inblood(module, library)   // a WebAssembly.Module, and library.pack's bytes
-const text = await engine.run(
-  { main: { source, deps: ['host'] } },
-  async (question) => ({ name: 'Zoë', times: '2' })[question],
-)
+const module = new WebAssembly.Module(readFileSync('work/inblood.wasm'))
+const engine = new Inblood(module, readFileSync('work/library.pack'))
+
+const source = readFileSync('examples/greet.blood', 'utf8')
+const answers = { name: 'Zoë', times: '2' }
+const text = await engine.run({ main: { source, deps: ['host'] } }, async (question) => answers[question])
 ```
 
-A program at fault throws `Wrong`, and its message is for the author:
+`run` takes the program's packages by name, and calls `main.run` in the package `main`. `deps` are the packages that it may use, and `host` is the one with `host.ask`.
 
-```
-The program failed: bounds_check
-in main.run at main/main.blood:5:4
-5 | "${v[i]}"
-    local1 = 4
+- One engine runs one program at a time, and as many after another as you like. After an error that isn't [`Wrong`](#when-a-program-is-wrong), or one that your own function throws, make a new one.
+- `run` blocks while the program computes. In a browser, call it in a worker, and terminate the worker to stop a program early.
+
+## As a native server
+
+```js
+import { readFileSync } from 'node:fs'
+import { Native } from './js/native.mjs'
+
+const source = readFileSync('examples/greet.blood', 'utf8')
+const program = { main: { source, deps: ['host'] } }
+const engine = new Native('work/native', 'work/library.pack', program, { jobs: 2, seconds: 25 })
+
+const answers = { name: 'Zoë', times: '2' }
+const text = await engine.run(program, async (question) => answers[question])
+engine.close()
 ```
 
-`run` blocks while the program computes, so in a browser put it in a worker. Terminate the worker to stop a program early. After an error that isn't `Wrong`, or one that `ask` throws, make a new `Inblood`.
+It's fast because the server checks one program when it starts, the *base*, and forks a process for each program after that, which only checks what's different. The base is the third argument: any small program that's right. The others needn't be like it. If it's wrong the server ends, and `run` throws why.
+
+- `jobs` programs run at once, and more wait for their turn.
+- A program may compute for `seconds`. With the time that it waits for answers, it has 5 seconds more. Its process may use 1.1 GB of memory.
+- It runs on x86-64 and is written for arm64 too, where nobody has tried it. Some hosts don't let a process lock itself in, and then the server runs no program at all. `jail/test.sh` tells whether yours does, and needs only Clang.
+- `js/native.mjs` is for Node. For a host in another language, [`jail/jail.c`](jail/jail.c) describes the protocol: lines on standard input, and files or named pipes.
 
 ## From Blood
 
@@ -68,63 +114,75 @@ loop {
 }
 ```
 
-[`demo/main.blood`](demo/main.blood) is a whole program. The compiler isn't published as a package, so `build.sh` copies these packages into a clone of its repository and builds them there. Yours has to be built there too.
+[`demo/main.blood`](demo/main.blood) is a whole program. Yours has to be built where `build.sh` builds these: copy it into `work/blood/apps/`.
 
-## Natively
+To make a native server of your own, `inblood.check_next` checks a program as an edit of another, and the package `jail` has the locked processes. [`native/`](native) puts the two together.
 
-`work/native` runs each program in a process that has locked itself in. It's faster than WebAssembly: it checks a small program of yours, the base, when it starts, and then each program as an edit of that. They needn't be alike, but the more of the standard library they share, the more it saves. The smallest program takes about 0.3 seconds, and in WebAssembly 1.8.
+## When a program is wrong
 
-```js
-import { Native } from './js/native.mjs'
+From JavaScript, a program at fault throws `Wrong`. That's one that doesn't compile, fails, or takes too much time or memory. The message is for its author:
 
-const engine = new Native('work/native', 'work/library.pack', { main: { source, deps: ['host'] } }, { jobs: 2, seconds: 25 })
-const text = await engine.run({ main: { source, deps: ['host'] } }, async (question) => 'an answer')
-engine.close()
+```
+The program failed: bounds_check
+in main.run at main/main.blood:5:4
+5 | "${v[i]}"
+    local1 = 4
 ```
 
-`jobs` is how many run at once: more wait. A program may take `seconds` of processor time, and 5 seconds more than that in all, with the wait for answers. Its process may have 1.1 GB of memory. One that takes too long or too much is `Wrong`.
-
-It needs Linux on x86-64 or arm64, and has only been tried on x86-64. `jail/test.sh` shows whether a machine lets a process lock itself in: where it can't, `native` runs nothing.
-
-[`jail/jail.c`](jail/jail.c) has the protocol, for hosts in other languages, and what a process may do. From Blood, `inblood.check_next` checks one program after another, and `jail` has the processes.
-
-## Packages of your own
-
-A program can have several packages. Each reaches only the packages in its `deps`, and what's `priv` in one stays there. So you can write a package that turns your operations into questions, and give the untrusted package that one and not `host`.
-
-`inblood` checks `deps` itself: Blood 0.0.25 accepts a call to a package that isn't in them.
+Any other error is a fault of this library or of the host. In Blood the two are the failures `Wrong` and `Broken`. One difference: a WebAssembly host has no clock, so there you stop what takes too long yourself.
 
 ## How asking works
 
 The interpreter can't pause. At a question without an answer the program stops, and starts over once it has the answer. So:
 
-- The same question always gets the same answer in a run.
-- Every new question costs the time up to it again. Ask for much at once rather than for little many times.
-- `Limits.steps` counts all these starts together.
+- The same question always gets the same answer in a run, and you're asked only once.
+- Every new question costs the time up to it again. Better one that asks for much than many that ask for little.
+- The limit on steps counts all these starts together.
+
+## Give a program more than questions
+
+A program can have several packages, and some can be yours. Each reaches only the packages in its `deps`, and what's `priv` in one stays there. So write a package that turns your operations into questions, and give the untrusted package that one in place of `host`:
+
+```js
+{
+  shapes: { source: yours, deps: ['host'] },
+  main: { source: theirs, deps: ['shapes'] },
+}
+```
+
+`theirs` can now call `shapes.circle(5.0)`, if you wrote that, and can't ask you anything else.
 
 ## What keeps a program in
 
-- **Capabilities:** Blood's checker refuses a package that uses what it wasn't given, and a program's packages are given nothing.
-- **Packages:** every name that the compiler bound is checked against `deps`.
-- **The interpreter:** it runs the program's code as data, and no machine code is made from it.
-- **Limits:** 400 million steps, 20 million allocations and 256 MB, or your own `Limits`. They don't cover checking the source, or all of the interpreter's own memory.
-- **WebAssembly:** the module imports nothing. Even a bug in the checker or the interpreter only reaches the module's own memory.
-- **The jail**, for `native`: a process for each program, with nothing of your environment and only its own input and output. Linux ends it at any call to the kernel but those to read, write, use memory and exit. A bug in the checker or the interpreter reaches that process's memory, which has the library and the base. This is a thinner wall than WebAssembly: it's the kernel's.
+These hold for every way of running it:
 
-WebAssembly doesn't hold for the native library: there a bug in the compiler is a bug in your process. The jail doesn't hold for it either, unless you use `inblood.check_next` with `jail`. For source from strangers use the WebAssembly module or `native`, and limit its time and memory from outside too.
+- **Capabilities:** Blood's checker refuses a package that uses what it wasn't given, and a program's packages are given nothing.
+- **Packages:** every name that the compiler bound is checked against `deps`. `inblood` does this itself, as Blood 0.0.25 doesn't.
+- **The interpreter:** it runs the program's code as data. No machine code is made from it.
+- **Limits:** 400 million steps, 20 million allocations and 256 MB. From Blood you can set your own `Limits`. They don't cover checking the source, or all of the interpreter's own memory.
+
+That's a whole compiler, so expect it to have holes. What stops a program that finds one depends on the way:
+
+- **WebAssembly:** the module imports nothing, so a hole reaches only the module's own memory.
+- **The native server:** a hole reaches the memory of that one process. It holds the library and the base, and nothing of your environment or of other programs. Linux ends the process at any call but those to read and write what's open, use memory, look at the clock and exit. Only its own input, output and standard error are open. A hole in the kernel, in one of those few calls, would let a program out.
+- **The Blood library:** a hole reaches your process, and all that it can do.
+
+Limit time and memory from outside too, as you would for any program that you don't trust.
 
 ## Limits of this version
 
-- It's tied to Blood 0.0.25. `open.sh` makes three private functions of the compiler public and changes one line of its tracing.
-- The entry returns a `str`, and questions and answers are `str`.
-- One file of source for each package.
+- It's tied to Blood 0.0.25. `open.sh` makes three private functions of the compiler public, and changes one line of its tracing.
+- A program returns a `str`, and questions and answers are `str`.
+- A package is one file of source.
 
 ## Test
 
 ```bash
 node --test js/inblood.test.mjs
-ENGINE=native node --test js/inblood.test.mjs   # the same tests, of work/native
-jail/test.sh                                    # the jail by itself: needs only clang
+ENGINE=native node --test js/inblood.test.mjs   # the same tests, of the native server
+jail/test.sh                                    # the locked processes by themselves
 ```
+
+## License
 
 Apache 2.0. [`NOTICE`](NOTICE) has the license of the compiler, which is MIT. This came out of [blood-cad](https://github.com/jamesward/blood-cad), which runs people's 3D models.
