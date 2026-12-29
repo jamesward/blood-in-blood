@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds into work/: `demo`, library.pack and, unless NO_WASM is set, inblood.wasm and stain.wasm. About 8 minutes.
+# Builds into work/: `demo`, library.pack, verify.blood and, unless NO_WASM is set, inblood.wasm and stain.wasm. About 8 minutes.
 # With NATIVE set, also `native`, for Linux: about 4 minutes more.
 # Needs blood 0.0.26, git, python3 and 16 GB of memory, clang, and for WebAssembly wasm-ld 18.
 set -eu
@@ -15,6 +15,8 @@ blood check inblood wasm demo
 blood build --dev demo.main -o "$here/work/demo"
 python3 "$here/pack.py" std "$here/work/std.pack"
 "$here/work/demo" seal "$here/work/std.pack" "$here/work/library.pack"
+# Blood's package `verify`, for models and properties, as the one file that a package has here.
+(cd pkg/verify; for f in *.blood internal/*.blood; do case $f in package.blood | *_tests.blood) ;; *) cat "$f"; echo ;; esac; done) >"$here/work/verify.blood"
 if [ -n "${NATIVE:-}" ]; then
     # Blood takes a program with this much of the compiler for the compiler, and won't link it. A library it does.
     blood build native --emit staticlib -o "$here/work/libnative.a"

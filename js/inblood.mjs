@@ -75,10 +75,19 @@ export class Inblood {
    * `source` and `deps`, and `shown: true` for one besides `main` whose source and values an error may show.
    * `ask` answers a question of `host.ask` with a string, or a promise of one.
    */
-  async run(packages, ask = nobody) {
+  async run(packages, ask = nobody) { return this.#go(packages, ask, false) }
+
+  /**
+   * Runs each `test` and `prop` of the package `main` and of those that are `shown`, as `blood test` does, and returns
+   * a list of `{ package, name, outcome, text }` in the order of the source. `outcome` is 'passed', 'failed' or
+   * 'skipped', and `text` says why, for the program's author. Throws `Wrong` when the program doesn't compile.
+   */
+  async test(packages, ask = nobody) { return JSON.parse(await this.#go(packages, ask, true)) }
+
+  async #go(packages, ask, tests) {
     // Two at once would share the answers.
     if (this.#running) throw new Error('an engine runs one program at a time')
-    const program = packed(packages, this.program)
+    const program = packed(packages, this.program, tests)
     if (this.#stale || this.wasm.memory.buffer.byteLength > this.renew) this.#open()
     else if (this.#used) this.#restore()
     this.#used = this.#running = true
@@ -180,18 +189,23 @@ export class InbloodWorker {
   }
 
   /** As `Inblood.run`. */
-  async run(packages, ask = nobody) {
+  async run(packages, ask = nobody) { return this.#go(packages, ask, false) }
+
+  /** As `Inblood.test`. */
+  async test(packages, ask = nobody) { return JSON.parse(await this.#go(packages, ask, true)) }
+
+  async #go(packages, ask, tests) {
     if (this.#running) throw new Error('an engine runs one program at a time')
     this.#running = true
     try {
       await this.ready
-      return await this.#run(packages, ask)
+      return await this.#run(packages, ask, tests)
     } finally {
       this.#running = false
     }
   }
 
-  #run(packages, ask) {
+  #run(packages, ask, tests) {
     const worker = this.#worker
     return new Promise((resolve, reject) => {
       let clock = null, over = false
@@ -217,7 +231,7 @@ export class InbloodWorker {
       })
       worker.hold()
       wind()
-      worker.send({ type: 'run', packages })
+      worker.send({ type: 'run', packages, tests })
     })
   }
 
@@ -252,12 +266,12 @@ const spawn = async (url) => {
   return { send: (m) => w.postMessage(m), listen: (f) => { to = f }, end: () => { to = () => {}; w.terminate() }, hold: () => w.ref(), idle: () => w.unref() }
 }
 
-/** A program, as `inblood.Program.unpacked` takes it. */
-export const packed = (packages, most = MOST) => {
+/** A program, as `inblood.Program.unpacked` takes it: to call `main.run`, or with `tests` to run its tests. */
+export const packed = (packages, most = MOST, tests = false) => {
   const out = pack(Object.entries(packages).flatMap(([name, { source, deps = [], shown = false }]) => {
-    // A space would make a name into a name and a package that it may use, and a slash into `/shown`.
+    // A space would make a name into a name and a package that it may use, and a slash into `/shown` or `/tests`.
     for (const n of [name, ...deps]) if (!/^[^\s\/\\]+$/.test(n)) throw new Wrong(`A package can't be named ${JSON.stringify(n)}.`)
-    return [[name, ...deps, ...(shown ? ['/shown'] : [])].join(' '), source]
+    return [[name, ...deps, ...(shown ? ['/shown'] : []), ...(tests ? ['/tests'] : [])].join(' '), source]
   }))
   if (out.length > most) throw new Wrong(`The program is too big: it may have ${most} bytes.`)
   return out

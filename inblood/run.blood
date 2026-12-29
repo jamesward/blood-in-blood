@@ -61,11 +61,13 @@ pub struct Limits {
 pub enum Outcome {
     /// What the entry returned.
     Done(str)
+    /// How each test ended, in the order of the source.
+    Tested(Vec<Report>)
     /// The program asks the host. `Run.answer`, then `Run.go` again.
     Asks(str)
 }
 
-pub struct Run { priv checked: Checked, priv limits: Limits, priv left: u64, priv known: str, priv texts: str, priv asked: Option<str>, priv answered: u64 = 0 }
+pub struct Run { priv checked: Checked, priv limits: Limits, priv left: u64, priv known: str, priv texts: str, priv asked: Option<str>, priv answered: u64 = 0, priv reports: Vec<Report> = [] }
 
 pub fn Checked.start(checked: Checked, limits: Limits) -> Run {
     Run { checked: checked.clone(), limits, left: limits.steps, known: "", texts: "", asked: .None }
@@ -85,30 +87,36 @@ pub fn Run.answer(mut run: Run, answer: str) {
 pub fn Run.go(mut run: Run) -> Outcome fails { Wrong, Broken } {
     let m = run.checked.module.clone()
     put_answers(mut m, run.known, run.texts)?
+    if run.checked.work is .Tests { return go_tests(mut run, m)? }
     let heap = blood.eval.heap_new()
     let how = blood.eval.EvalRun { budget: blood.eval.Budget { max_steps: run.left, max_allocs: run.limits.pieces, max_bytes: run.limits.bytes } }
     let seen = blood.eval.TraceCapture { keep_frames: true }
     let index = blood.eval.eval_callees(m)
     try {
-        let value = blood.eval.eval_run_traced(m, index, m.entry, [], mut heap, how, mut seen)?.value
+        let value = blood.eval.eval_run_traced_seeded(m, index, m.entry, [], mut heap, how, mut seen, blood.eval.FIBER_SEED)?.value
         if !(value is .Str || value is .StrRef) { fail Wrong { text: "The entry must return a `str`." } }
         Outcome.Done(blood.eval.heap_str_to_owned(heap, value)?)
     } catch {
-        blood.eval.Trap { kind, steps, .. } => {
-            if question(m, seen) is .Some(q) {
-                if run.answered >= run.limits.questions { fail Wrong { text: "The program asked more than ${run.limits.questions} questions." } }
-                run.left = if steps < run.left { run.left - steps } else { 1 }
-                run.asked = .Some(q.clone())
-                return .Asks(q)
-            }
-            fail Wrong { text: failure(run, m, seen, kind) }
+        blood.eval.Trap { kind, steps, detail, .. } => {
+            if question(m, seen) is .Some(q) { return asks(mut run, move q, steps)? }
+            fail Wrong { text: failure(run, m, seen, kind, detail, "The program") }
         }
-        blood.eval.Gap { what } => {
-            if what.contains("byte cap") || what.contains("alloc") { fail Wrong { text: "The program used too much memory." } }
-            fail Wrong { text: "The program does what the interpreter can't: $what" }
-        }
+        blood.eval.Gap { what } => fail Wrong { text: gap("The program", what) }
         Wrong { text } => fail Wrong { text }
     }
+}
+
+/// Comes back to the host with a question. `steps` are those since the last start.
+fn asks(mut run: Run, move question: str, steps: u64) -> Outcome fails { Wrong } {
+    if run.answered >= run.limits.questions { fail Wrong { text: "The program asked more than ${run.limits.questions} questions." } }
+    run.left = if steps < run.left { run.left - steps } else { 1 }
+    run.asked = .Some(question.clone())
+    .Asks(question)
+}
+
+/// Why the interpreter gave up on `who`.
+fn gap(who: str, what: str) -> str {
+    if what.contains("byte cap") || what.contains("alloc") { "$who used too much memory." } else { "$who does what the interpreter can't: $what" }
 }
 
 /// `host` has a string where the questions go, and one for their answers. A program that never asks
@@ -143,7 +151,7 @@ priv fn name_of(m: compiler.BirModule, func: u32) -> str {
 }
 
 /// What a program that stopped in `host`'s `unknown` wants to know.
-priv fn question(m: compiler.BirModule, seen: blood.eval.TraceCapture) -> Option<str> {
+fn question(m: compiler.BirModule, seen: blood.eval.TraceCapture) -> Option<str> {
     if seen.frames.is_empty() || name_of(m, seen.frames[0].func) != "host:host.unknown" { return .None }
     for slot in seen.frames[0].slots {
         if slot.value.starts_with(ASKED) { return .Some(slot.value[ASKED.len()..slot.value.len()].clone()) }
@@ -151,26 +159,38 @@ priv fn question(m: compiler.BirModule, seen: blood.eval.TraceCapture) -> Option
     .None
 }
 
-/// The name that the source gives the slot that the interpreter calls `slot`, as `local3`, or `slot`
-/// when it has none, as the compiler's own temporaries.
-priv fn written(m: compiler.BirModule, func: u32, pres: blood.Presentation, slot: str) -> str {
-    if !slot.starts_with("local") || func.to_u64() >= m.functions.len() { return slot.clone() }
-    let k = std.num.parse_u64(slot["local".len()..slot.len()]) ?? return slot.clone()
+/// The name that the source gives the slot that the interpreter calls `slot`, as `local3`. The compiler's own
+/// temporaries have none.
+priv fn written(m: compiler.BirModule, func: u32, pres: blood.Presentation, slot: str) -> Option<str> {
+    if !slot.starts_with("local") || func.to_u64() >= m.functions.len() { return .Some(slot.clone()) }
+    let k = std.num.parse_u64(slot["local".len()..slot.len()]) ?? return .Some(slot.clone())
     let slots = m.functions[func.to_u64()].function.slots
-    if k >= slots.len() { return slot.clone() }
-    let .Some(at) = slots[k].pres_local else { return slot.clone() }
-    if at.to_u64() < pres.locals.len() && pres.locals[at.to_u64()] != "" { pres.locals[at.to_u64()].clone() } else { slot.clone() }
+    if k >= slots.len() { return .None }
+    let .Some(at) = slots[k].pres_local else { return .None }
+    if at.to_u64() < pres.locals.len() && pres.locals[at.to_u64()] != "" { .Some(pres.locals[at.to_u64()].clone()) } else { .None }
+}
+
+/// Whether the values in a trap's text are the author's: it's from a function of theirs, or from one of the
+/// standard library that theirs called.
+priv fn may_show(run: Run, m: compiler.BirModule, seen: blood.eval.TraceCapture) -> bool {
+    for frame in seen.frames {
+        let name = name_of(m, frame.func)
+        if run.checked.shown.any({ p => name.starts_with("$p:") }) { return true }
+        if !name.starts_with("std.") { return false }
+    }
+    false
 }
 
 /// What went wrong, and each place on the way there with its line.
-priv fn failure(run: Run, m: compiler.BirModule, seen: blood.eval.TraceCapture, kind: compiler.BirTrapKind) -> str {
+fn failure(run: Run, m: compiler.BirModule, seen: blood.eval.TraceCapture, kind: compiler.BirTrapKind, detail: str, who: str) -> str {
     match kind {
-        .StepBudgetExceeded => return "The program ran for more than ${run.limits.steps} steps. Look for a loop that never ends."
-        .HostDepthLimit => return "The program ran out of stack. Look for a function that calls itself without end."
-        .HeapBudgetExceeded | .HostMemoryLimit | .ArenaOutOfMemory => return "The program used too much memory."
+        .StepBudgetExceeded => return "$who ran for more than ${run.limits.steps} steps. Look for a loop that never ends."
+        .HostDepthLimit => return "$who ran out of stack. Look for a function that calls itself without end."
+        .HeapBudgetExceeded | .HostMemoryLimit | .ArenaOutOfMemory => return "$who used too much memory."
         _ => ()
     }
-    let text = "The program failed: ${compiler.trap_name(kind)}"
+    let text = "$who failed: ${compiler.trap_name(kind)}"
+    if detail != "" && may_show(run, m, seen) { text.push(": ${blood.runner.strip_expect_markers(detail)}") }
     for frame in seen.frames {
         let .Some(def) = run.checked.names.get_cloned(name_of(m, frame.func)) else { continue }
         let .Some(place) = run.checked.sites.context(def) else { continue }
@@ -191,7 +211,7 @@ priv fn failure(run: Run, m: compiler.BirModule, seen: blood.eval.TraceCapture, 
         }
         // Structures and lists have nothing to show here.
         for slot in frame.slots {
-            if shown && slot.value != "()" && !slot.value.ends_with(" fields}") && !slot.value.starts_with("str(") { text.push("\n    ${written(m, frame.func, place.pres, slot.name)} = ${slot.value}") }
+            if shown && slot.value != "()" && !slot.value.ends_with(" fields}") && !slot.value.starts_with("str(") && written(m, frame.func, place.pres, slot.name) is .Some(name) { text.push("\n    $name = ${slot.value}") }
         }
     }
     text

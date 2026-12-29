@@ -12,6 +12,7 @@ pub fn native_serve(library: [u8], base: [u8]) -> bool needs { jail.C } {
             loop {
                 match run.go()? {
                     .Done(text) => { jail.say(1, text); return true }
+                    .Tested(reports) => { jail.say(1, inblood.reports_json(reports)); return true }
                     .Asks(question) => { jail.say(3, question); run.answer(jail.hear()) }
                 }
             }

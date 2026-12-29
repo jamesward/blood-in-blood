@@ -1,0 +1,28 @@
+/// A lock that must never close on an open door, checked in every state that it can reach. For `test`, with `verify`.
+namespace main
+
+@derive(std.Eq, std.Hash, std.Show, Copy) pub struct Door { open: bool, locked: bool }
+@derive(std.Show, Copy) pub enum Act { Open, Close, Lock, Unlock }
+@derive(Copy) pub struct Doors { careless: bool = false }
+
+impl verify.Model<Door, Act> for Doors {
+    fn init(m: Doors, mut out: Vec<Door>) { out.push(Door { open: false, locked: false }) }
+    fn actions(m: Doors, s: Door, mut out: Vec<Act>) { for a in [Act.Open, Act.Close, Act.Lock, Act.Unlock] { out.push(a) } }
+    fn step(m: Doors, s: Door, a: Act) -> Option<Door> {
+        match a {
+            .Open => if s.locked { .None } else { .Some(Door { open: true, locked: false }) }
+            .Close => .Some(Door { open: false, locked: s.locked })
+            .Lock => if s.open && !m.careless { .None } else { .Some(Door { open: s.open, locked: true }) }
+            .Unlock => .Some(Door { open: s.open, locked: false })
+        }
+    }
+    fn check(m: Doors, s: Door, mut broken: Vec<verify.FailureId>) {
+        if s.open && s.locked { broken.push(verify.FailureId.invariant("lock", .Custom("on an open door"))) }
+    }
+}
+
+impl verify.Named<Act> for Doors { fn action_name(m: Doors, a: Act) -> str { std.text.show(a) } }
+
+test "the lock is safe" { let _ = verify.spec<Doors, Door, Act>(Doors {}).explore(.{ name: "doors" }) }
+
+test "a careless lock isn't" { let _ = verify.spec<Doors, Door, Act>(Doors { careless: true }).explore(.{ name: "doors" }) }

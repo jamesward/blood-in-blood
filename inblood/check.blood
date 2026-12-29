@@ -6,8 +6,18 @@ namespace inblood;
 /// none reaches files, the network, C or raw memory.
 pub struct Package { name: str, source: str, deps: Vec<str> = [] }
 
+/// What a program is checked and run for.
+@derive(Copy)
+pub enum Goal {
+    /// To call `Program.entry`.
+    Entry
+    /// To run each `test` and `prop` of the entry's package and of those in `Program.shown`, as `blood test` does.
+    Tests
+}
+
 pub struct Program {
     packages: Vec<Package>
+    goal: Goal = .Entry
     /// A function that takes nothing and returns a `str`, and the package that it's in.
     entry_package: str = "main"
     entry: str = "main.run"
@@ -31,7 +41,11 @@ pub struct Checked {
     priv names: Map<str, blood_core.DefName>
     /// The packages whose source and values an error may show.
     priv shown: Vec<str>
+    priv work: Work
 }
+
+/// What `module` is entered for.
+priv enum Work { Entry, Tests { cases: Vec<Case>, gaps: Vec<(u32, str)> } }
 
 priv fn user_package(name: str, deps: Vec<str>) -> blood.PkgMeta {
     blood.PkgMeta {
@@ -46,20 +60,22 @@ priv fn source_unit(name: str, source: str) -> blood.ingest.DeltaOp {
 
 /// The packages of a program, each as its name and those that it may use, with spaces between, and then
 /// its source, packed as `pack` does. The entry is `main.run` in `main`. `/shown` among those it may use
-/// puts the package in `shown`.
+/// puts the package in `shown`, and `/tests` makes the goal the program's tests.
 pub fn Program.unpacked(packed: [u8]) -> Program fails { Broken } {
     let packages: Vec<Package> = []
     let shown: Vec<str> = []
+    let goal = Goal.Entry
     for (head, source) in unpack(packed)? {
         let words = head.split(" ")
         let deps: Vec<str> = []
-        for i in 1..words.len() { if words[i] == SHOWN { shown.push(words[0].clone()) } else { deps.push(words[i].clone()) } }
+        for i in 1..words.len() { if words[i] == SHOWN { shown.push(words[0].clone()) } else if words[i] == TESTS { goal = .Tests } else { deps.push(words[i].clone()) } }
         packages.push(Package { name: words[0].clone(), source: std.text.from_utf8_lossy(source), deps })
     }
-    Program { packages, shown }
+    Program { packages, goal, shown }
 }
 
 priv const SHOWN: str = "/shown"
+priv const TESTS: str = "/tests"
 
 /// Checks the program: names, types, capabilities. Runs none of it but its constants, which have a
 /// limit of their own.
@@ -182,8 +198,12 @@ priv fn round(mut state: blood.query.ResidentState, move owner: blood.store_v2.S
         if entry.name.pkg == program.entry_package && full == program.entry { found = .Some(entry.id) }
         if entry.name.pkg != "std" { known.insert("${entry.name.pkg}:$full", entry.name.clone()) }
     }
-    let id = found ?? fail Wrong { text: "There's no `${program.entry}` in the package `${program.entry_package}`." }
-    let prod = blood.query.member_product(id, .Link)
+    let tests: Vec<Declared> = match program.goal { .Entry => [], .Tests => declared(program, registry, sites, catalog, mut owner)? }
+    let roster = blood.query.test_cohort_roster([id for t in tests if t.todo is .Run(id)])
+    let prod = match program.goal {
+        .Entry => blood.query.member_product(found ?? fail Wrong { text: "There's no `${program.entry}` in the package `${program.entry_package}`." }, .Link)
+        .Tests => blood.query.test_cohort_product(roster.1)
+    }
     let target = blood.drive.qv2_runtime(mut owner, registry, blood.query.CloseTarget { triple: blood.drive_core.host_target_triple(), runtime: mounted.runtime.clone() })
     let req = evidence_request()
     req.cache_dir = "/run/cache"
@@ -195,6 +215,7 @@ priv fn round(mut state: blood.query.ResidentState, move owner: blood.store_v2.S
     req.mode = .Incremental
     req.copy_answers = false
     req.parameters.insert(blood.query.close_target_key(), blood_core.packed(target))
+    if program.goal is .Tests { req.parameters.insert(blood.query.test_cohort_param_key(roster.1), roster.2.clone()) }
     for meta in pkgs {
         if names.get_cloned(meta.id) is .Some(pname) {
             if meta.trust is .Std && !req.durable.contains(pname) { req.durable.push(pname.clone()) }
@@ -207,13 +228,23 @@ priv fn round(mut state: blood.query.ResidentState, move owner: blood.store_v2.S
         let messages = blood.drive.qv2_messages(cs.result.issues.view_of(), contexts) ?? fail Broken { at: "message" }
         fail Wrong { text: std.text.join(messages, "\n") }
     }
-    let closed = cs.closed(prod)?
-    entry_shape(program, closed)?
-    let module = link_test_main(closed)?
+    let (module, work) = match program.goal {
+        .Entry => {
+            let closed = cs.closed(prod)?
+            entry_shape(program, closed)?
+            (link_test_main(closed)?, Work.Entry)
+        }
+        .Tests => {
+            let batch = cs.selected_test_batch(prod, roster.0)?
+            let closed = cs.closed_test_batch(batch)?
+            let linked = blood.runner.vm_test_module(closed)?
+            (linked.module, Work.Tests { cases: cases_of(tests, closed)?, gaps: linked.gaps })
+        }
+    }
     cs.into_resident(mut state)
     let shown = program.shown.clone()
     shown.push(program.entry_package.clone())
-    Checked { sources: [(p.name.clone(), p.source.clone()) for p in program.packages], module, sites, names: known, shown }
+    Checked { sources: [(p.name.clone(), p.source.clone()) for p in program.packages], module, sites, names: known, shown, work }
 }
 
 /// Refuses a program that's more than `bytes` and `tokens` allow, before the checker reads it.

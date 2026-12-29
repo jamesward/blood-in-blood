@@ -1,4 +1,5 @@
-/// demo seal SOURCES.pack LIBRARY.pack | demo run LIBRARY.pack PROGRAM.blood
+/// demo seal SOURCES.pack LIBRARY.pack | demo run LIBRARY.pack PROGRAM.blood PACKAGE.blood.. | demo test LIBRARY.pack PROGRAM.blood PACKAGE.blood..
+/// `run` calls the program's `main.run`, and `test` runs its tests. It may use each PACKAGE, which has its file's name.
 /// A program's questions come from standard output, and a line of standard input answers each.
 namespace demo;
 
@@ -18,15 +19,42 @@ fn go(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { inblood.Wrong,
         std.sys.Fs.write(args[2], inblood.seal(sources)?.packed())?
         return
     }
-    if args.len() != 3 { fail inblood.Wrong { text: "demo seal SOURCES.pack LIBRARY.pack | demo run LIBRARY.pack PROGRAM.blood" } }
+    if args.len() < 3 || !(args[0] == "run" || args[0] == "test") { fail inblood.Wrong { text: "demo seal SOURCES.pack LIBRARY.pack | demo run LIBRARY.pack PROGRAM.blood PACKAGE.blood.. | demo test LIBRARY.pack PROGRAM.blood PACKAGE.blood.." } }
     let lib = inblood.Library.of(std.sys.Fs.read(args[1])?)?
-    let program = inblood.Program { packages: [inblood.Package { name: "main", source: std.sys.Fs.read_text(args[2])?, deps: ["host"] }] }
+    let packages: Vec<inblood.Package> = []
+    let deps: Vec<str> = ["host"]
+    let shown: Vec<str> = []
+    for i in 3..args.len() {
+        let parts = args[i].split("/")
+        let name = parts[parts.len() - 1].replace(".blood", "")
+        packages.push(inblood.Package { name: name.clone(), source: std.sys.Fs.read_text(args[i])? })
+        deps.push(name.clone())
+        shown.push(name)
+    }
+    packages.push(inblood.Package { name: "main", source: std.sys.Fs.read_text(args[2])?, deps })
+    // The files are the caller's own, so they may be as big as they are.
+    let program = inblood.Program { packages, goal: if args[0] == "test" { .Tests } else { .Entry }, shown, bytes: std.u64.MAX, tokens: std.u64.MAX }
     let run = inblood.check(lib, program)?.start(inblood.Limits {})
     let lines = std.io.StdinLineReader.new(.{})
     loop {
         match run.go()? {
             .Done(text) => { std.sys.Stdio.write_out("$text\n")?; return }
+            .Tested(reports) => return told(reports)?
             .Asks(question) => { std.sys.Stdio.write_out("? $question\n")?; run.answer(lines.next_line()? ?? "") }
         }
     }
+}
+
+/// A line for each test, and what's wrong with those that failed.
+priv fn told(reports: Vec<inblood.Report>) needs { std.sys.Stdio } fails { inblood.Wrong, std.sys.IoError } {
+    let failed: u64 = 0
+    for r in reports {
+        let line = match r.ending {
+            .Passed => "passed ${r.name}"
+            .Skipped(why) => "skipped ${r.name}: $why"
+            .Failed(why) => { failed += 1; "failed ${r.name}: $why" }
+        }
+        std.sys.Stdio.write_out("$line\n")?
+    }
+    if failed > 0 { fail inblood.Wrong { text: "$failed of ${reports.len()} tests failed" } }
 }

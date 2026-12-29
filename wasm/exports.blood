@@ -11,7 +11,8 @@ pub fn inblood_open(library: [u8]) -> u64 {
 }
 
 /// Takes a program, and forgets the one before: for each package its name and those it may
-/// use, with spaces between, then its source, packed as `inblood.pack` does. `questions` is how many
+/// use, with spaces between, then its source, packed as `inblood.pack` does. `/tests` among
+/// those it may use runs the program's tests. `questions` is how many
 /// the host answers, and `bytes` and `tokens` those of `inblood.Program`.
 @export("inblood_start")
 pub fn inblood_start(handle: u64, program: [u8], questions: u64, bytes: u64, tokens: u64) -> bool {
@@ -26,7 +27,7 @@ pub fn inblood_start(handle: u64, program: [u8], questions: u64, bytes: u64, tok
 }
 
 /// 0: checked, call it again. 1: done, 2: the program is wrong, 3: it asks, 4: this library is
-/// broken. `inblood_read` has the text of each.
+/// broken. `inblood_read` has the text of each: for tests that's `inblood.reports_json`.
 @export("inblood_step")
 pub fn inblood_step(handle: u64) -> u32 {
     let .Some(d) = std.hot.try_box_take<Desk>(handle) else { return 4 }
@@ -37,7 +38,7 @@ pub fn inblood_step(handle: u64) -> u32 {
             d.run = .Some(inblood.check(d.lib, d.program)?.start(d.limits))
             return 0
         }
-        let (code, text): (u32, str) = match run.go()? { .Done(s) => (1, s), .Asks(q) => (3, q) }
+        let (code, text): (u32, str) = match run.go()? { .Done(s) => (1, s), .Tested(all) => (1, inblood.reports_json(all)), .Asks(q) => (3, q) }
         d.run = .Some(run)
         d.text = text
         code

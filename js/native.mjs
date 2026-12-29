@@ -43,10 +43,15 @@ export class Native {
   }
 
   /** As `Inblood.run`, but many may run at once. When the server is gone, make a new `Native`. */
-  async run(packages, ask = () => { throw new Error('the program asks, and nobody answers') }) {
+  async run(packages, ask) { return this.#run(packages, ask, false) }
+
+  /** As `Inblood.test`, but many may run at once. */
+  async test(packages, ask) { return JSON.parse(await this.#run(packages, ask, true)) }
+
+  async #run(packages, ask = () => { throw new Error('the program asks, and nobody answers') }, tests) {
     if (this.#gone) throw new Error(this.#gone)
     const at = join(this.dir, String(this.#next++)), out = at + '.out', into = at + '.in'
-    writeFileSync(at, packed(packages, this.program))
+    writeFileSync(at, packed(packages, this.program, tests))
     execFileSync('mkfifo', [out, into])
     // Kept open for as long as the process may write: then its end is the end of what's read.
     const held = openSync(out, constants.O_RDWR), heldIn = openSync(into, constants.O_RDWR)

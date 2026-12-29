@@ -52,6 +52,7 @@ There's nothing to install: the compiler isn't published as a package, so `build
 - `library.pack`: Blood's standard library, already checked. All three ways need it.
 - `inblood.wasm`: the WebAssembly module.
 - `native`: the native server.
+- `verify.blood`: Blood's package `verify`, for [tests](#running-tests) that use it.
 - `demo`: a command to try it with. It prints each question, and reads the answers from standard input:
 
 ```console
@@ -59,6 +60,37 @@ $ printf 'Zoë\n2\n' | work/demo run work/library.pack examples/greet.blood
 ? name
 ? times
 Hello, Zoë! Hello, Zoë!
+```
+
+## Running tests
+
+`test` runs a program's `test` and `prop` blocks as `blood test` does, instead of calling `main.run`, which it doesn't need. All three ways have it, and `run`'s limits and `ask` hold for it too:
+
+```js
+const reports = await engine.test({ main: { source, deps: ['host'] } })
+// [{ package: 'main', name: 'sums', outcome: 'failed', text: 'The test failed: assertion_failed: 3 != 4\nin main.sums at …' }, …]
+```
+
+- There's a report for each test, in the order of the source, with `passed`, `failed` or `skipped` as its `outcome`. `text` says why, for the program's author. A failed test isn't an error of `test`, but a program that doesn't compile is [`Wrong`](#when-a-program-is-wrong), and then none of its tests run.
+- It runs the tests of `main`, and of the packages that you give `shown: true`.
+- A test that takes a `seed` runs with 0 to 7, and a `prop` with its `trials`, 100 unless it says. The first input that fails is reported as it is, where `blood test` looks for a smaller one.
+- `@skip` holds, and `@timeout` doesn't: the limits are the engine's. All tests share the limit on steps, so once one has used it up those after it are `skipped`, and their `text` says so.
+- Tests get no capabilities, as programs don't. `test_caps` can't be given, so a test can't use the files or the clock of the machine. `std.sys.MemFs` and `std.tasks.Tasks.Deterministic` need none.
+
+A program can use Blood's package `verify`, which checks models and properties. `work/verify.blood` has it as one file, so give it as a package, `shown` so that a failure says what `verify` found. It takes some 350 kB and fewer than 70,000 tokens of the program's limits:
+
+```js
+const verify = { source: readFileSync('work/verify.blood', 'utf8'), shown: true }
+const reports = await engine.test({ verify, main: { source, deps: ['verify'] } })
+```
+
+[`examples/doors.blood`](examples/doors.blood) is such a program:
+
+```console
+$ work/demo test work/library.pack examples/doors.blood work/verify.blood
+passed the lock is safe
+failed a careless lock isn't: The test failed: assertion_failed: expected proved, got violated doors lock custom:on an open door: doors breaks lock custom:on an open door after 2 steps
+…
 ```
 
 ## In WebAssembly
@@ -135,11 +167,12 @@ loop {
     match run.go()? {
         .Done(text) => return text
         .Asks(question) => run.answer(answer_to(question))
+        .Tested(_) => return ""
     }
 }
 ```
 
-A `Program` also has `bytes` and `tokens`, the most of its source, as `program` and `tokens` are from JavaScript, and `shown`, which the next section has.
+A `Program` also has `bytes` and `tokens`, the most of its source, as `program` and `tokens` are from JavaScript, `shown`, which [Give a program more than questions](#give-a-program-more-than-questions) has, and `goal`. With `.Tests` as its goal, `go` returns `.Tested` with an `inblood.Report` for each test, and never `.Done`.
 
 This is for programs that you trust. It runs in your process, and nothing limits the time and memory of checking but the size of the program: in WebAssembly, one of 4 MB took 2.4 GB and two minutes to check. For a program from a stranger, call it inside the jail, as [`native/`](native) does, or take one of the other two ways.
 
@@ -153,9 +186,10 @@ From JavaScript, a program at fault throws `Wrong`. That's one that doesn't comp
 
 ```
 The program failed: bounds_check
-in main.run at main/main.blood:5:4
-5 | "${v[i]}"
-    local1 = 4
+in main.run at main/main.blood:7:33
+7 |     for i in 0..4u64 { total += pints[i] }
+    total = 6
+    i = 3
 ```
 
 Any other error is a fault of this library or of the host. In Blood the two are the failures `Wrong` and `Broken`. One difference: the module has no clock, and nor has Blood a limit on the time of checking, so `InbloodWorker` and the native server stop what takes too long from outside.
@@ -205,9 +239,10 @@ Limit time and memory from outside too, as you would for any program that you do
 
 ## Limits of this version
 
-- It's tied to Blood 0.0.26. `open.sh` makes four private functions of the compiler public, and adds a line to each of two functions of its tracing.
+- It's tied to Blood 0.0.26. `open.sh` makes five private functions of the compiler public, and adds a line to each of two functions of its tracing.
+- Tasks run one after another, with `std.tasks.Tasks.Deterministic`: threads need a capability. A program with tasks takes about 3 s longer in WebAssembly, to check that part of the standard library for it.
 - A program returns a `str`, and questions and answers are `str`.
-- A package is one file of source.
+- A package is one file of source. The files of a bigger one can be joined, each with its own `namespace` line, as `build.sh` does with `verify`.
 - The compiler's allocator for WebAssembly leaves free memory in pieces. Since each run starts from the same memory, that no longer adds up from one run to the next.
 
 ## Test

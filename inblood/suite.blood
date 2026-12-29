@@ -1,0 +1,208 @@
+/// Finds and runs a program's tests, as `blood test` does in the compiler's interpreter.
+namespace inblood;
+
+pub enum Ending {
+    Passed
+    /// With what went wrong, for the program's author.
+    Failed(str)
+    /// With the reason that the test gives, or that it never ran.
+    Skipped(str)
+}
+
+/// How a test ended.
+pub struct Report { package: str, name: str, ending: Ending }
+
+@derive(std.Json)
+priv struct Row { package: str, name: str, outcome: str, text: str }
+
+/// As JSON, for a host in another language: a list of `{ package, name, outcome, text }`, where `outcome` is
+/// `passed`, `failed` or `skipped`.
+pub fn reports_json(reports: Vec<Report>) -> str {
+    let rows: Vec<Row> = []
+    for r in reports {
+        let (outcome, text) = match r.ending { .Passed => ("passed", ""), .Failed(why) => ("failed", why.clone()), .Skipped(why) => ("skipped", why.clone()) }
+        rows.push(Row { package: r.package.clone(), name: r.name.clone(), outcome, text })
+    }
+    std.json.encode(rows)
+}
+
+/// A test in the source.
+struct Declared { package: str, name: str, at: u64, prop: Option<blood.PropMeta>, todo: Todo }
+enum Todo { Skip(str), Run(blood_core.DefId) }
+
+/// A test that's linked.
+struct Case { package: str, name: str, how: How }
+enum How {
+    Skip(str)
+    /// The test's number in the module, its inputs, and the names of the failures that it may return.
+    Run { index: u64, inputs: Inputs, fails: Vec<str> }
+}
+
+enum Inputs {
+    None
+    /// A test that takes a seed: it runs once for each of a few. `widths` are the ranges of its other parameters.
+    Seeds { count: u64, widths: Vec<u64>, tape: bool }
+    /// A `prop`, which runs `count` times with inputs that are drawn from `seed` on.
+    Trials { count: u64, seed: u64 }
+}
+
+/// The tests of the packages that are the author's, in the order of the program's packages and of their source.
+fn declared(program: Program, decls: Vec<blood.drive.V2Decl>, sites: blood.drive.ImportSites, catalog: Vec<blood_core.DefEntry>, mut owner: blood.store_v2.Session) -> Vec<Declared> needs { std.sys.Fs } fails { Wrong, Broken } {
+    let ids: Map<blood_core.DefName, blood_core.DefId> = Map.new()
+    for e in catalog { if e.name.pkg != "std" { ids.insert(e.name.clone(), e.id) } }
+    let out: Vec<Declared> = []
+    for d in decls {
+        if !d.is_test || !(d.name.pkg == program.entry_package || program.shown.contains(d.name.pkg)) { continue }
+        let id = ids.get_cloned(d.name) ?? fail Broken { at: "test" }
+        let meta = blood.drive.k2_test_meta(mut owner, id, d.name.clone()) ?? fail Broken { at: "test" }
+        let skip: Option<str> = if meta is .Some(m) { m.skip.clone() } else { .None }
+        let place = sites.context(d.name) ?? fail Broken { at: "test" }
+        let anchor = place.anchor ?? fail Broken { at: "test" }
+        out.push(Declared {
+            package: d.name.pkg.clone(), name: d.name.label.clone(), at: anchor.file_byte_lo.to_u64(), prop: if meta is .Some(m) { m.prop } else { .None }
+            todo: match skip { .Some(why) => .Skip(why), .None => .Run(id) }
+        })
+    }
+    if out.is_empty() { fail Wrong { text: "The program has no tests." } }
+    let order: Map<str, u64> = Map.new()
+    for i in 0..program.packages.len() { order.insert(program.packages[i].name.clone(), i) }
+    out.sort_by() { a, b => std.Ord.cmp((order.get_cloned(a.package) ?? 0, a.at), (order.get_cloned(b.package) ?? 0, b.at)) }
+    out
+}
+
+/// Each test with its number in the program that they're linked into.
+fn cases_of(tests: Vec<Declared>, prog: blood.query.ClosedBundle) -> Vec<Case> fails { Broken } {
+    let blood.query.BundleEntry.Tests { cases, .. } = prog.entry else { fail Broken { at: "tests" } }
+    let out: Vec<Case> = []
+    for t in tests {
+        let how = match t.todo {
+            .Skip(why) => How.Skip(why.clone())
+            .Run(id) => {
+                let lin = blood.query.as_lineage(id)
+                let index = for i in 0..cases.len() { if cases[i].lin == lin { break i } } else { fail Broken { at: "test case" } }
+                if index >= prog.test_case_plans.len() || prog.test_case_plans[index].test_def != lin { fail Broken { at: "test plan" } }
+                let plan = prog.test_case_plans[index].plan
+                let inputs = match plan.kind {
+                    .Single => Inputs.None
+                    .SeedRing { ring, widths } => match t.prop {
+                        .Some(p) => Inputs.Trials { count: p.trials ?? blood.DEFAULT_PROP_TRIALS, seed: p.seed ?? blood.runner.prop_default_seed("${t.package}.${t.name}") }
+                        .None => Inputs.Seeds { count: ring, widths: widths.clone(), tape: plan.has_tape }
+                    }
+                }
+                How.Run { index, inputs, fails: failures_of(prog, cases[index].unit_id) }
+            }
+        }
+        out.push(Case { package: t.package.clone(), name: t.name.clone(), how })
+    }
+    out
+}
+
+/// The names of the failures that a test may return, in the order of their tags, which start at 1.
+priv fn failures_of(prog: blood.query.ClosedBundle, unit: blood.link.UnitId) -> Vec<str> {
+    let out: Vec<str> = []
+    loop (tag: u32 = 1) {
+        let n = std.NonZeroU32.new(tag) ?? break
+        let name = blood.runner.vm_test_error_name(prog, unit, n)
+        if name == "" { break }
+        out.push(name)
+        continue(tag + 1)
+    }
+    out
+}
+
+/// How one run of a test ended.
+priv enum Once { Passed, Rejected, Skipped(str), Failed(str), Asks(str, u64) }
+
+/// Runs the tests that have no report yet, up to a question without an answer.
+fn go_tests(mut run: Run, m: compiler.BirModule) -> Outcome fails { Wrong, Broken } {
+    let .Tests { cases, gaps } = run.checked.work.clone() else { fail Broken { at: "tests" } }
+    let index = blood.eval.test_index_gapped(m, gaps)
+    while run.reports.len() < cases.len() {
+        let c = cases[run.reports.len()]
+        let ending = match c.how {
+            .Skip(why) => Ending.Skipped(why.clone())
+            .Run { index: at, inputs, fails: failures } => {
+                if run.left == 0 { Ending.Skipped("The tests before it took all ${run.limits.steps} steps.") } else {
+                    match every(mut run, m, mut index, at, inputs, failures)? { .Ended(e) => e, .Asks(q, steps) => return asks(mut run, move q, steps)? }
+                }
+            }
+        }
+        run.reports.push(Report { package: c.package.clone(), name: c.name.clone(), ending })
+    }
+    .Tested(run.reports.clone())
+}
+
+priv enum Tried { Ended(Ending), Asks(str, u64) }
+
+/// Runs a test with each of its inputs, up to the first that fails.
+priv fn every(mut run: Run, m: compiler.BirModule, mut index: blood.eval.TestIndex, at: u64, inputs: Inputs, failures: Vec<str>) -> Tried fails { Broken } {
+    match inputs {
+        .None => match once(mut run, m, mut index, at, [], blood.eval.FIBER_SEED, .None, failures) {
+            .Asks(q, steps) => .Asks(q, steps)
+            .Failed(why) => .Ended(.Failed(why))
+            .Skipped(why) => .Ended(.Skipped(why))
+            .Passed | .Rejected => .Ended(.Passed)
+        }
+        .Seeds { count, widths, tape } => {
+            for seed in 0..count {
+                let t = std.tape.fresh(seed)
+                let words: Vec<u64> = [seed]
+                for w in widths { words.push(if w == std.u64.MAX { t.uint_span(0, std.u64.MAX) } else { t.pick(w) }) }
+                let drawn: Option<std.Tape> = if tape { .Some(t) } else { .None }
+                match once(mut run, m, mut index, at, words, seed, move drawn, failures) {
+                    .Asks(q, steps) => return .Asks(q, steps)
+                    .Failed(why) => return .Ended(.Failed("With the seed $seed: $why"))
+                    .Skipped(why) => return .Ended(.Skipped(why))
+                    .Passed | .Rejected => ()
+                }
+            }
+            .Ended(.Passed)
+        }
+        .Trials { count, seed } => {
+            let passed: u64 = 0
+            // As the compiler has it: the first trial draws only zeros, and those that the test rejects don't count.
+            for i in 0..blood.runner.prop_attempt_limit(count) {
+                if passed == count { break }
+                let from = if i == 0 { 0 } else { seed.wrapping_add(i - 1) }
+                let t = if i == 0 { std.tape.zeros() } else { std.tape.fresh_biased(from) }
+                match once(mut run, m, mut index, at, [from], from, .Some(t), failures) {
+                    .Asks(q, steps) => return .Asks(q, steps)
+                    .Failed(why) => return .Ended(.Failed("In trial ${i + 1}: $why"))
+                    .Skipped(why) => return .Ended(.Skipped(why))
+                    .Passed => passed += 1
+                    .Rejected => ()
+                }
+            }
+            .Ended(if passed == count { .Passed } else { .Failed("The test rejected too many inputs: it took $passed of $count.") })
+        }
+    }
+}
+
+/// Runs a test with one set of inputs. Its steps count in those of the whole program.
+priv fn once(mut run: Run, m: compiler.BirModule, mut index: blood.eval.TestIndex, at: u64, words: Vec<u64>, seed: u64, move tape: Option<std.Tape>, failures: Vec<str>) -> Once {
+    if run.left == 0 { return .Failed("The tests ran for more than ${run.limits.steps} steps. Look for a loop that never ends.") }
+    let budget = blood.eval.Budget { max_steps: run.left, max_allocs: run.limits.pieces, max_bytes: run.limits.bytes }
+    let seen = blood.eval.TraceCapture { keep_frames: true, tape }
+    // Without a limit on time it never reads the clock, which the WebAssembly module doesn't have.
+    let timed = blood.eval.eval_test_case_sim_timed(m, mut index, at, words, seed, budget, blood.runner.vm_target_os(blood.drive_core.host_target_triple()), mut seen, 0)
+    let .Finished { verdict } = timed else { return .Failed("The test took too long.") }
+    let rejected = if seen.tape is .Some(t) { t.rejected } else { false }
+    match verdict {
+        .Pass { steps } => { spend(mut run, steps); if rejected { .Rejected } else { .Passed } }
+        .Skipped { reason, steps } => { spend(mut run, steps); .Skipped(reason) }
+        .Errored { steps, tag } => {
+            spend(mut run, steps)
+            let n: u32 = tag
+            let i = n.to_u64() - 1
+            .Failed("The test failed: it returned the failure ${if i < failures.len() { failures[i].clone() } else { "number $n" }}")
+        }
+        .Fail { kind, steps, detail, .. } => {
+            if question(m, seen) is .Some(q) { return .Asks(q, steps) }
+            spend(mut run, steps)
+            .Failed(failure(run, m, seen, kind, detail, "The test"))
+        }
+        .Gap { what } => .Failed(gap("The test", what))
+    }
+}
+
+priv fn spend(mut run: Run, steps: u64) { run.left = if steps < run.left { run.left - steps } else { 0 } }

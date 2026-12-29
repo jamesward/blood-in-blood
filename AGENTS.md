@@ -20,7 +20,7 @@ Follow the `zen-of-projects` Skill (its "Blood Projects" section); this file rec
 
 ## Layout
 
-- `inblood/`: the library. `library.blood` seals the standard library, `check.blood` checks a program, `run.blood` runs it and has the source of the package `host`.
+- `inblood/`: the library. `library.blood` seals the standard library, `check.blood` checks a program, `run.blood` runs it and has the source of the package `host`, and `suite.blood` finds and runs its tests. (Not `tests.blood`: the compiler leaves a file of that name out of the build.)
 - `wasm/`: the exports. `js/inblood.mjs` calls them, and `js/worker.mjs` is its worker. `stubs.c` stands in for the C functions that WebAssembly doesn't have. `build.sh` writes `work/ld.sh`, which links it.
 - `jail/`: a locked process for each program (`jail.c`), and `inblood.Next` for it. `native/`: the server made of it. `js/native.mjs` is a host of that.
 - `demo/`: the command.
@@ -47,7 +47,7 @@ The attacker writes the packages' source and so chooses the questions, the resul
 
 - `js/` holds nothing that grows with the square of what a program says, and takes no more than `MOST` bytes of it. What it gives the WebAssembly module it frees.
 - The jail reads only fd 0 and writes only fds 1 and 2: fd 2 is the host's.
-- An error shows source and values only of the entry's package and those in `Program.shown`.
+- An error shows source and values only of the entry's package and those in `Program.shown`. A trap's detail has values too, so it's shown only when the first function outside `std` is of one of these. Only the tests of these run.
 - The checker allows `needs` on an entry named `main` or `<ns>.main`, and nobody provides them: `entry_shape` refuses them on any entry, and what the linker would refuse as if it were at fault.
 - Checking has no limit of its own, so `Program.bytes` and `Program.tokens` bound the source before it's checked, and each host bounds its time and memory from outside:
   - The native server: the jail's limits on CPU time, the clock and address space start before checking.

@@ -20,7 +20,8 @@ const hear = async (data) => {
     answer = null
   } else if (data.type === 'run') {
     try {
-      say({ type: 'done', text: await engine.run(data.packages, ask) })
+      // The reports of the tests cross as the text that they came in.
+      say({ type: 'done', text: data.tests ? JSON.stringify(await engine.test(data.packages, ask)) : await engine.run(data.packages, ask) })
     } catch (e) {
       const wrong = e instanceof Wrong
       // After anything but Wrong, an engine can't be trusted to run another program.

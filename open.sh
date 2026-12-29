@@ -4,7 +4,8 @@
 set -eu
 open() { grep -q "^\(pub\|priv\) fn $2(" "$1" || { echo "$1 has no $2" >&2; exit 1; }; sed -i "s/^priv fn $2(/pub fn $2(/" "$1"; }
 cd "$1/compiler"
-open eval/interp.blood eval_run_traced
+open eval/interp.blood eval_run_traced_seeded
+open runner/selected_test_exec.blood vm_test_error_name
 open eval/interp.blood eval_callees
 open drive/qv2/capture.blood qv2_import_text
 open eval/value/str.blood heap_str_to_owned

@@ -356,6 +356,116 @@ test('a program that takes too long, or waits too long for an answer, is stopped
   } finally { quick.close() }
 })
 
+// Each test's outcome and text by its name, in the order that they came.
+const tested = async (packages, ask, on = engine()) => Object.fromEntries((await on.test(packages, ask)).map((r) => [r.name, r]))
+const outcomes = (reports) => Object.values(reports).map((r) => `${r.name}: ${r.outcome}`)
+const refused = (packages, ...words) => assert.rejects(engine().test(packages), (e) => {
+  assert(e instanceof Wrong, String(e))
+  for (const w of words) assert(e.message.includes(w), `${w} isn't in: ${e.message}`)
+  return true
+})
+
+test('runs tests in the order of the source, as `blood test` does', async () => {
+  const reports = await tested(main(`namespace main
+fn add(a: u64, b: u64) -> u64 { a + b }
+test "sums" { assert add(1, 2) == 3 }
+test "is wrong" {
+    let x = add(1, 2)
+    assert x == 4
+}
+@skip("not yet") test "later" { assert false }
+test "every seed" (seed: u64) { assert seed < 100 }
+test "a seed" (seed: u64) { assert seed < 5 }
+test "parses" { assert std.num.parse_u64("12")? == 12 }
+test "fails" { assert std.num.parse_u64("1x")? == 12 }
+prop "commutes" (a: u32, b: u32) { assert add(a.to_u64(), b.to_u64()) == add(b.to_u64(), a.to_u64()) }
+prop "a small one" (a: u32) { assert a < 1000 }
+test "after all" { assert true }
+`))
+  assert.deepEqual(outcomes(reports), ['sums: passed', 'is wrong: failed', 'later: skipped', 'every seed: passed', 'a seed: failed', 'parses: passed', 'fails: failed', 'commutes: passed', 'a small one: failed', 'after all: passed'])
+  assert.deepEqual(reports.sums, { package: 'main', name: 'sums', outcome: 'passed', text: '' })
+  for (const w of ['assertion_failed: 3 != 4', 'main/main.blood:6', '6 |     assert x == 4', 'x = 3']) assert(reports['is wrong'].text.includes(w), reports['is wrong'].text)
+  assert.equal(reports.later.text, 'not yet')
+  assert(reports['a seed'].text.startsWith('With the seed 5: '), reports['a seed'].text)
+  assert(reports.fails.text.includes('std.Malformed'), reports.fails.text)
+  assert.match(reports['a small one'].text, /^In trial \d+: .*\n(.*\n)*    a = \d{4,}/)
+  assert(!/local\d/.test(reports['a small one'].text), reports['a small one'].text)
+})
+
+test('a program whose tests have a fault is wrong, with the codes of the checker', async () => {
+  await refused(main('namespace main\npub struct Bad {}\nfn f() -> u64 fails { Bad } { fail Bad {} }\ntest "x" { let n: u64 = f(); assert n == 1 }\n'), 'unhandled_failure', 'main/main.blood:4')
+  await refused(main('namespace main\ntest "x" { let n: u64 = "a"; assert n == 1 }\n'), 'type_mismatch')
+  await refused(main('namespace main\ntest "x" { assert true\n'), 'unclosed_delimiter')
+  await refused(main('namespace main\npub fn main.run() -> str { "" }\n'), 'has no tests')
+})
+
+test('run needs no tests, and test needs no entry', async () => {
+  const both = main('namespace main\npub fn main.run() -> str { "ran" }\ntest "x" { assert false }\n')
+  assert.equal(await run(both), 'ran')
+  assert.deepEqual(outcomes(await tested(both)), ['x: failed'])
+  assert.deepEqual(outcomes(await tested(main('namespace main\ntest "x" { assert true }\n'))), ['x: passed'])
+})
+
+const tasks = (body) => `provide { std.tasks.Tasks = std.tasks.Tasks.Deterministic } {\n${body}\n}`
+test('tasks run, in a test and in a program', async () => {
+  const source = `namespace main
+fn doubled() -> Vec<u64> needs { std.tasks.Tasks } { let v: Vec<u64> = [1, 2, 3]; std.tasks.par_map(v) { x => x * 2 } }
+pub fn main.run() -> str { ${tasks('"${doubled()}"')} }
+test "doubles" { ${tasks('assert doubled() == [2, 4, 6]')} }
+test "sleeps" { ${tasks('std.tasks.sleep(std.time.seconds(3600))?')} }
+`
+  assert.equal(await run(main(source)), '[2, 4, 6]')
+  assert.deepEqual(outcomes(await tested(main(source))), ['doubles: passed', 'sleeps: passed'])
+  // Threads take a capability.
+  await refused(main(source.replaceAll('Tasks.Deterministic', 'PoolTasks')), 'service_wiring', '.Scheduler')
+})
+
+test('a test asks as a program does, and the tests before it run once', async () => {
+  const asked = []
+  const reports = await tested(main('namespace main\ntest "one" { assert host.ask("a") == "A" }\ntest "two" { assert host.ask("b") == "?"; assert host.ask("c") == "C" }\ntest "three" { assert host.ask("a") == "A" }\n'), async (q) => { asked.push(q); return q.toUpperCase() })
+  assert.deepEqual(asked, ['a', 'b'])
+  assert.deepEqual(outcomes(reports), ['one: passed', 'two: failed', 'three: passed'])
+})
+
+test('a test reaches nothing of the machine', async () => {
+  await refused(main('namespace main\ntest "x" { provide { std.sys.Host } { assert std.sys.Fs.read_text("/etc/passwd")? != "" } }\n'), 'service_wiring')
+  await refused(main('namespace main\nextern service C { fn getpid() -> i32 = "getpid" }\ntest "x" { provide { C } { assert C.getpid() > 0 } }\n'), 'service_wiring')
+  await refused(main('namespace main\ntest "x" { provide { std.Unsafe } { } }\n'), 'service_wiring')
+  await refused(main('namespace main\ntest "x" { assert host.ask("x") == "" }\n', []), "`host` isn't in the `deps`")
+})
+
+test('tests that never end are stopped, and those after them say so', async () => {
+  const reports = await tested(main('namespace main\ntest "a" { let n: u64 = 0; while n != 1 { n = (n + 2) % 1_000_000 } }\ntest "b" { assert true }\n'))
+  assert.deepEqual(outcomes(reports), ['a: failed', 'b: skipped'])
+  assert(reports.a.text.includes('never ends') && reports.b.text.includes('steps'), JSON.stringify(reports))
+  const hungry = await tested(main('namespace main\ntest "a" { let s = "x"; while true { s = "$s$s" } }\ntest "b" { assert true }\n'))
+  assert.deepEqual(outcomes(hungry), ['a: failed', 'b: passed'])
+  assert(hungry.a.text.includes('too much memory'), hungry.a.text)
+})
+
+test("runs the tests of what's shown, and shows no values of the rest", async () => {
+  const vault = { source: `namespace vault
+pub fn vault.check(i: u64) { let secret: u64 = 987654321; assert secret == i }
+pub fn vault.said(i: u64) { let secret: u64 = 987654321; if secret != i { std.test.fail_msg("it's $secret") } }
+test "vault's own" { assert true }
+`.replace('pub fn vault.said(i: u64)', 'pub fn vault.said(i: u64) needs { std.test.Asserts }') }
+  const mine = main('namespace main\ntest "check" { vault.check(5) }\ntest "said" { vault.said(5) }\n', ['vault'])
+  const hidden = await tested({ vault, ...mine })
+  assert.deepEqual(outcomes(hidden), ['check: failed', 'said: failed'])
+  for (const r of Object.values(hidden)) assert(r.text.includes('assertion_failed') && !r.text.includes('987654321') && !r.text.includes('secret'), r.text)
+  const shown = await tested({ vault: { ...vault, shown: true }, ...mine })
+  assert.deepEqual(outcomes(shown), ["vault's own: passed", 'check: failed', 'said: failed'])
+  for (const n of ['check', 'said']) assert(shown[n].text.includes('987654321'), shown[n].text)
+})
+
+test("Blood's package verify checks a model", async () => {
+  const verify = { source: readFileSync(at('work/verify.blood'), 'utf8'), shown: true }
+  const program = { verify, ...main(readFileSync(at('examples/doors.blood'), 'utf8'), ['verify']) }
+  const reports = await tested(program)
+  assert.deepEqual(outcomes(reports), ['the lock is safe: passed', "a careless lock isn't: failed"])
+  assert(reports["a careless lock isn't"].text.includes('on an open door after 2 steps'), reports["a careless lock isn't"].text)
+})
+
 // The demo page: each example says what the page says it does.
 const { examples } = await import('../site/examples.mjs')
 const sources = (example) => Object.fromEntries(Object.entries(example.packages).map(([name, { file, deps }]) =>
