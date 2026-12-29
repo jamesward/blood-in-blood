@@ -7,6 +7,8 @@ pub enum Ending {
     Failed(str)
     /// With the reason that the test gives, or that it never ran.
     Skipped(str)
+    /// It doesn't compile, with what the checker said. The program's other tests still run.
+    Refused(str)
 }
 
 /// How a test ended.
@@ -16,11 +18,11 @@ pub struct Report { package: str, name: str, ending: Ending }
 priv struct Row { package: str, name: str, outcome: str, text: str }
 
 /// As JSON, for a host in another language: a list of `{ package, name, outcome, text }`, where `outcome` is
-/// `passed`, `failed` or `skipped`.
+/// `passed`, `failed`, `skipped` or `refused`.
 pub fn reports_json(reports: Vec<Report>) -> str {
     let rows: Vec<Row> = []
     for r in reports {
-        let (outcome, text) = match r.ending { .Passed => ("passed", ""), .Failed(why) => ("failed", why.clone()), .Skipped(why) => ("skipped", why.clone()) }
+        let (outcome, text) = match r.ending { .Passed => ("passed", ""), .Failed(why) => ("failed", why.clone()), .Skipped(why) => ("skipped", why.clone()), .Refused(why) => ("refused", why.clone()) }
         rows.push(Row { package: r.package.clone(), name: r.name.clone(), outcome, text })
     }
     std.json.encode(rows)
@@ -28,12 +30,13 @@ pub fn reports_json(reports: Vec<Report>) -> str {
 
 /// A test in the source.
 struct Declared { package: str, name: str, at: u64, prop: Option<blood.PropMeta>, todo: Todo }
-enum Todo { Skip(str), Run(blood_core.DefId) }
+enum Todo { Skip(str), Refuse(str), Run(blood_core.DefId) }
 
 /// A test that's linked.
 struct Case { package: str, name: str, how: How }
 enum How {
     Skip(str)
+    Refuse(str)
     /// The test's number in the module, its inputs, and the names of the failures that it may return.
     Run { index: u64, inputs: Inputs, fails: Vec<str> }
 }
@@ -77,6 +80,7 @@ fn cases_of(tests: Vec<Declared>, prog: blood.query.ClosedBundle) -> Vec<Case> f
     for t in tests {
         let how = match t.todo {
             .Skip(why) => How.Skip(why.clone())
+            .Refuse(why) => How.Refuse(why.clone())
             .Run(id) => {
                 let lin = blood.query.as_lineage(id)
                 let index = for i in 0..cases.len() { if cases[i].lin == lin { break i } } else { fail Broken { at: "test case" } }
@@ -92,6 +96,16 @@ fn cases_of(tests: Vec<Declared>, prog: blood.query.ClosedBundle) -> Vec<Case> f
                 How.Run { index, inputs, fails: failures_of(prog, cases[index].unit_id) }
             }
         }
+        out.push(Case { package: t.package.clone(), name: t.name.clone(), how })
+    }
+    out
+}
+
+/// The tests when none of them runs.
+fn unlinked(tests: Vec<Declared>) -> Vec<Case> fails { Broken } {
+    let out: Vec<Case> = []
+    for t in tests {
+        let how = match t.todo { .Skip(why) => How.Skip(why.clone()), .Refuse(why) => How.Refuse(why.clone()), .Run(_) => fail Broken { at: "unlinked" } }
         out.push(Case { package: t.package.clone(), name: t.name.clone(), how })
     }
     out
@@ -113,6 +127,17 @@ priv fn failures_of(prog: blood.query.ClosedBundle, unit: blood.link.UnitId) -> 
 /// How one run of a test ended.
 priv enum Once { Passed, Rejected, Skipped(str), Failed(str), Asks(str, u64) }
 
+/// The reports of tests of which none is linked: each is skipped or refused.
+fn unrun(work: Work) -> Vec<Report> fails { Broken } {
+    let .Tests { cases, .. } = work else { fail Broken { at: "tests" } }
+    let out: Vec<Report> = []
+    for c in cases {
+        let ending = match c.how { .Skip(why) => Ending.Skipped(why.clone()), .Refuse(why) => Ending.Refused(why.clone()), .Run { .. } => fail Broken { at: "unrun" } }
+        out.push(Report { package: c.package.clone(), name: c.name.clone(), ending })
+    }
+    out
+}
+
 /// Runs the tests that have no report yet, up to a question without an answer.
 fn go_tests(mut run: Run, m: compiler.BirModule) -> Outcome fails { Wrong, Broken } {
     let .Tests { cases, gaps } = run.checked.work.clone() else { fail Broken { at: "tests" } }
@@ -121,6 +146,7 @@ fn go_tests(mut run: Run, m: compiler.BirModule) -> Outcome fails { Wrong, Broke
         let c = cases[run.reports.len()]
         let ending = match c.how {
             .Skip(why) => Ending.Skipped(why.clone())
+            .Refuse(why) => Ending.Refused(why.clone())
             .Run { index: at, inputs, fails: failures } => {
                 if run.left == 0 { Ending.Skipped("The tests before it took all ${run.limits.steps} steps.") } else {
                     match every(mut run, m, mut index, at, inputs, failures)? { .Ended(e) => e, .Asks(q, steps) => return asks(mut run, move q, steps)? }

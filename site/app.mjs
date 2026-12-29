@@ -148,7 +148,7 @@ const whole = async () => {
   return { verify: { source: verify, deps: [], shown: true }, ...program }
 }
 
-const MARKS = { passed: '✓', failed: '✗', skipped: '–' }
+const MARKS = { passed: '✓', failed: '✗', skipped: '–', refused: '⊘' }
 const told = (reports) => {
   for (const { name, outcome, text } of reports) {
     const row = el('div', `report ${outcome}`)
@@ -156,7 +156,7 @@ const told = (reports) => {
     if (text) row.append(el('pre', null, text))
     ui.output.append(row)
   }
-  return ['passed', 'failed', 'skipped'].map((o) => [reports.filter((r) => r.outcome === o).length, o]).filter(([n]) => n).map(([n, o]) => `${n} ${o}`).join(', ')
+  return ['passed', 'failed', 'skipped', 'refused'].map((o) => [reports.filter((r) => r.outcome === o).length, o]).filter(([n]) => n).map(([n, o]) => `${n} ${o}`).join(', ')
 }
 
 const run = async (tests) => {

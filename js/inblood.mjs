@@ -79,8 +79,9 @@ export class Inblood {
 
   /**
    * Runs each `test` and `prop` of the package `main` and of those that are `shown`, as `blood test` does, and returns
-   * a list of `{ package, name, outcome, text }` in the order of the source. `outcome` is 'passed', 'failed' or
-   * 'skipped', and `text` says why, for the program's author. Throws `Wrong` when the program doesn't compile.
+   * a list of `{ package, name, outcome, text }` in the order of the source. `outcome` is 'passed', 'failed',
+   * 'skipped' or 'refused', and `text` says why, for the program's author. A test that doesn't compile is 'refused',
+   * and the others run. Throws `Wrong` when the program can't be read, or when the tests don't compile together.
    */
   async test(packages, ask = nobody) { return JSON.parse(await this.#go(packages, ask, true)) }
 

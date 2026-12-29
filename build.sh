@@ -25,8 +25,10 @@ fi
 [ -z "${NO_WASM:-}" ] || exit 0
 clang --target=wasm32-unknown-unknown -O2 -Wno-everything -fno-builtin -c "$here/wasm/stubs.c" -o "$here/work/stubs.o"
 # The module's memory may grow to MEMORY MB, 2048 unless it's set, so that a program that needs more is wrong. The stack
-# pointer is exported, so that js/inblood.mjs can start each run from where the first one started.
-printf '#!/bin/sh\nexec wasm-ld-18 "$@" --max-memory=%s --export=__stack_pointer "%s/work/stubs.o"\n' "$((${MEMORY:-2048} << 20))" "$here" >"$here/work/ld.sh"; chmod +x "$here/work/ld.sh"
+# pointer is exported, so that js/inblood.mjs can start each run from where the first one started. The stack has 8 MB,
+# as a native thread does: Blood's 1 MB ran out while checking a program with a task (issue 8). It's first in memory,
+# so running out of it traps, and changes nothing.
+printf '#!/bin/sh\nexec wasm-ld-18 "$@" --max-memory=%s --export=__stack_pointer -z stack-size=8388608 "%s/work/stubs.o"\n' "$((${MEMORY:-2048} << 20))" "$here" >"$here/work/ld.sh"; chmod +x "$here/work/ld.sh"
 # The demo page's highlighter: bloodstain, its own package, since it needs none of the compiler.
 (cd "$here/stain" && blood pkg fetch && BLOOD_WASM_LD=wasm-ld-18 blood build stain --target wasm32-unknown-unknown --emit cdylib -o "$here/work/stain.wasm")
 BLOOD_WASM_LD="$here/work/ld.sh" blood build wasm --target wasm32-unknown-unknown --emit cdylib -o "$here/work/inblood.wasm"

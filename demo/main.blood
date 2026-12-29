@@ -45,16 +45,17 @@ fn go(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { inblood.Wrong,
     }
 }
 
-/// A line for each test, and what's wrong with those that failed.
+/// A line for each test, and what's wrong with those that failed or were refused.
 priv fn told(reports: Vec<inblood.Report>) needs { std.sys.Stdio } fails { inblood.Wrong, std.sys.IoError } {
     let failed: u64 = 0
     for r in reports {
         let line = match r.ending {
             .Passed => "passed ${r.name}"
             .Skipped(why) => "skipped ${r.name}: $why"
+            .Refused(why) => { failed += 1; "refused ${r.name}: $why" }
             .Failed(why) => { failed += 1; "failed ${r.name}: $why" }
         }
         std.sys.Stdio.write_out("$line\n")?
     }
-    if failed > 0 { fail inblood.Wrong { text: "$failed of ${reports.len()} tests failed" } }
+    if failed > 0 { fail inblood.Wrong { text: "$failed of ${reports.len()} tests failed or were refused" } }
 }

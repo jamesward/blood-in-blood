@@ -85,7 +85,7 @@ pub fn Run.answer(mut run: Run, answer: str) {
 
 /// Runs the program from its start to its end or to a question without an answer.
 pub fn Run.go(mut run: Run) -> Outcome fails { Wrong, Broken } {
-    let m = run.checked.module.clone()
+    let .Some(m) = run.checked.module.clone() else { return Outcome.Tested(unrun(run.checked.work)?) }
     put_answers(mut m, run.known, run.texts)?
     if run.checked.work is .Tests { return go_tests(mut run, m)? }
     let heap = blood.eval.heap_new()

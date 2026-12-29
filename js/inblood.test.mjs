@@ -392,11 +392,56 @@ test "after all" { assert true }
   assert(!/local\d/.test(reports['a small one'].text), reports['a small one'].text)
 })
 
-test('a program whose tests have a fault is wrong, with the codes of the checker', async () => {
-  await refused(main('namespace main\npub struct Bad {}\nfn f() -> u64 fails { Bad } { fail Bad {} }\ntest "x" { let n: u64 = f(); assert n == 1 }\n'), 'unhandled_failure', 'main/main.blood:4')
-  await refused(main('namespace main\ntest "x" { let n: u64 = "a"; assert n == 1 }\n'), 'type_mismatch')
+// What the checker said of the one test that's refused, and the outcomes of all.
+const one = async (packages, ...words) => {
+  const reports = Object.values(await tested(packages))
+  const refusals = reports.filter((r) => r.outcome === 'refused')
+  assert.equal(refusals.length, 1, JSON.stringify(reports))
+  for (const w of words) assert(refusals[0].text.includes(w), `${w} isn't in: ${refusals[0].text}`)
+  return reports.map((r) => `${r.name}: ${r.outcome}`)
+}
+
+test("a test that doesn't compile is refused with the codes of the checker, and the others run, as in `blood test`", async () => {
+  assert.deepEqual(await one(main('namespace main\npub struct Bad {}\nfn f() -> u64 fails { Bad } { fail Bad {} }\ntest "x" { let n: u64 = f(); assert n == 1 }\n'), 'unhandled_failure', 'main/main.blood:4'), ['x: refused'])
+  assert.deepEqual(await one(main('namespace main\ntest "x" { let n: u64 = "a"; assert n == 1 }\n'), 'type_mismatch'), ['x: refused'])
+  assert.deepEqual(await one(main(`namespace main
+fn double(n: u64) -> u64 { n + n }
+fn triple(n: u64) -> u64 { n + n }
+fn is_big(n: u64) -> bool { n }
+test "double two" { assert double(2) == 4 }
+test "triple two" { assert triple(2) == 6 }
+test "a big number" { assert is_big(100) }
+@skip("not yet") test "later" { assert is_big(1) }
+test "double three" { assert double(3) == 6 }
+`), 'type_mismatch', 'main.is_big'), ['double two: passed', 'triple two: failed', 'a big number: refused', 'later: skipped', 'double three: passed'])
+  // Each refusal has its own test's rejection, in the order of the source.
+  const both = await tested(main('namespace main\ntest "b" { let n: u64 = "a"; assert n == 1 }\ntest "a" { assert 1u64.len() == 1 }\ntest "c" { assert true }\n'))
+  assert.deepEqual(outcomes(both), ['b: refused', 'a: refused', 'c: passed'])
+  assert(both.b.text.includes('type_mismatch') && !both.b.text.includes('dot_call'), both.b.text)
+  assert(both.a.text.includes('dot_call') && !both.a.text.includes('type_mismatch'), both.a.text)
+  assert.deepEqual(outcomes(await tested(main('namespace main\ntest "x" { let n: u64 = "a" }\ntest "y" { let n: u64 = "b" }\n'))), ['x: refused', 'y: refused'])
+})
+
+test("a program whose tests can't be read is wrong", async () => {
   await refused(main('namespace main\ntest "x" { assert true\n'), 'unclosed_delimiter')
   await refused(main('namespace main\npub fn main.run() -> str { "" }\n'), 'has no tests')
+})
+
+// The rejection of a method call beside a task once took more of the module's stack than it has.
+test('a rejected method call beside a task is refused', async () => {
+  const fork = `namespace main
+test "an unknown method beside fork" {
+    let n = 5u64
+    provide { std.tasks.Tasks.Deterministic } {
+        scope {
+            let t = fork { 1u64 }
+            assert std.tasks.Task.join_ok(move t) == 1
+        }
+        assert n.len() == 4
+    }
+}
+`
+  assert.deepEqual(await one(main(fork), 'dot_call'), ['an unknown method beside fork: refused'])
 })
 
 test('run needs no tests, and test needs no entry', async () => {
@@ -418,7 +463,9 @@ test "sleeps" { ${tasks('std.tasks.sleep(std.time.seconds(3600))?')} }
   assert.deepEqual(outcomes(await tested(main(source))), ['doubles: passed', 'sleeps: passed'])
   assert.deepEqual(outcomes(await tested(main('namespace main\ntest "files" { provide { std.sys.MemFs } { std.sys.write_text("/a", "b")?; assert std.sys.Fs.read_text("/a")? == "b" } }\n'))), ['files: passed'])
   // Threads take a capability.
-  await refused(main(source.replaceAll('Tasks.Deterministic', 'PoolTasks')), 'service_wiring', '.Scheduler')
+  const pool = await tested(main(source.replaceAll('Tasks.Deterministic', 'PoolTasks')))
+  assert.deepEqual(outcomes(pool), ['doubles: refused', 'sleeps: refused'])
+  for (const r of Object.values(pool)) assert(r.text.includes('service_wiring') && r.text.includes('.Scheduler'), r.text)
 })
 
 test('a test asks as a program does, and the tests before it run once', async () => {
@@ -429,9 +476,9 @@ test('a test asks as a program does, and the tests before it run once', async ()
 })
 
 test('a test reaches nothing of the machine', async () => {
-  await refused(main('namespace main\ntest "x" { provide { std.sys.Host } { assert std.sys.Fs.read_text("/etc/passwd")? != "" } }\n'), 'service_wiring')
-  await refused(main('namespace main\nextern service C { fn getpid() -> i32 = "getpid" }\ntest "x" { provide { C } { assert C.getpid() > 0 } }\n'), 'service_wiring')
-  await refused(main('namespace main\ntest "x" { provide { std.Unsafe } { } }\n'), 'service_wiring')
+  await one(main('namespace main\ntest "x" { provide { std.sys.Host } { assert std.sys.Fs.read_text("/etc/passwd")? != "" } }\n'), 'service_wiring')
+  await one(main('namespace main\nextern service C { fn getpid() -> i32 = "getpid" }\ntest "x" { provide { C } { assert C.getpid() > 0 } }\n'), 'service_wiring')
+  await one(main('namespace main\ntest "x" { provide { std.Unsafe } { } }\n'), 'service_wiring')
   await refused(main('namespace main\ntest "x" { assert host.ask("x") == "" }\n', []), "`host` isn't in the `deps`")
 })
 

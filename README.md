@@ -73,7 +73,8 @@ const reports = await engine.test({ main: { source, deps: ['host'] } })
 // [{ package: 'main', name: 'sums', outcome: 'failed', text: 'The test failed: assertion_failed: 3 != 4\nin main.sums at …' }, …]
 ```
 
-- There's a report for each test, in the order of the source, with `passed`, `failed` or `skipped` as its `outcome`. `text` says why, for the program's author. A failed test isn't an error of `test`, but a program that doesn't compile is [`Wrong`](#when-a-program-is-wrong), and then none of its tests run.
+- There's a report for each test, in the order of the source, with `passed`, `failed`, `skipped` or `refused` as its `outcome`. `text` says why, for the program's author. A failed test isn't an error of `test`.
+- As in `blood test`, a test that doesn't compile, or reaches a function that doesn't, is `refused`, with what the checker said of it, and the others run. A program that doesn't parse, or whose tests compile one by one but not together, is [`Wrong`](#when-a-program-is-wrong), and then none of its tests run. Finding the refused tests checks the program twice more, and once more for each half of the tests whose cause the compiler can't tell, as `blood test` does, so a program with refused tests takes longer to check.
 - It runs the tests of `main`, and of the packages that you give `shown: true`.
 - A test that takes a `seed` runs with 0 to 7, and a `prop` with its `trials`, 100 unless it says. The first input that fails is reported as it is, where `blood test` looks for a smaller one.
 - `@skip` holds, and `@timeout` doesn't: the limits are the engine's. All tests share the limit on steps, so once one has used it up those after it are `skipped`, and their `text` says so.

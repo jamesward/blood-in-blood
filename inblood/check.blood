@@ -36,7 +36,8 @@ pub struct Wrong { text: str }
 /// A program that may run.
 pub struct Checked {
     priv sources: Vec<(str, str)>
-    priv module: compiler.BirModule
+    /// None when every test is refused.
+    priv module: Option<compiler.BirModule>
     priv sites: blood.drive.ImportSites
     priv names: Map<str, blood_core.DefName>
     /// The packages whose source and values an error may show.
@@ -199,52 +200,130 @@ priv fn round(mut state: blood.query.ResidentState, move owner: blood.store_v2.S
         if entry.name.pkg != "std" { known.insert("${entry.name.pkg}:$full", entry.name.clone()) }
     }
     let tests: Vec<Declared> = match program.goal { .Entry => [], .Tests => declared(program, registry, sites, catalog, mut owner)? }
-    let roster = blood.query.test_cohort_roster([id for t in tests if t.todo is .Run(id)])
-    let prod = match program.goal {
-        .Entry => blood.query.member_product(found ?? fail Wrong { text: "There's no `${program.entry}` in the package `${program.entry_package}`." }, .Link)
-        .Tests => blood.query.test_cohort_product(roster.1)
-    }
     let target = blood.drive.qv2_runtime(mut owner, registry, blood.query.CloseTarget { triple: blood.drive_core.host_target_triple(), runtime: mounted.runtime.clone() })
+    let asked = Asked { pkgs, names, target: blood_core.packed(target) }
+    let shown = program.shown.clone()
+    shown.push(program.entry_package.clone())
+    let sources = [(p.name.clone(), p.source.clone()) for p in program.packages]
+    if program.goal is .Entry {
+        let prod = blood.query.member_product(found ?? fail Wrong { text: "There's no `${program.entry}` in the package `${program.entry_package}`." }, .Link)
+        let cs = blood.query.QuerySession.check(move owner, asked.of([prod], .None))?
+        if !cs.is_clean() { fail Wrong { text: rejected(mut cs, sites)? } }
+        let closed = cs.closed(prod)?
+        entry_shape(program, closed)?
+        let module = link_test_main(closed)?
+        cs.into_resident(mut state)
+        return Checked { sources, module: .Some(module), sites, names: known, shown, work: .Entry }
+    }
+    // As `blood test` does, a test that doesn't compile is refused, and the others run.
+    let cs = blood.query.QuerySession.check(owner.clone(), asked.cohort([id for t in tests if t.todo is .Run(id)]))?
+    if !cs.is_clean() {
+        cs.close()
+        let refused: Map<blood_core.DefId, str> = Map.new()
+        let unsettled = settle(owner, asked, sites, [id for t in tests if t.todo is .Run(id)], mut refused)?
+        sift(owner, asked, sites, unsettled, mut refused)?
+        for i in 0..tests.len() {
+            if tests[i].todo is .Run(id) && refused.get_cloned(id) is .Some(why) { tests[i].todo = .Refuse(why) }
+        }
+        if !tests.any({ t => t.todo is .Run(_) }) {
+            return Checked { sources, module: .None, sites, names: known, shown, work: .Tests { cases: unlinked(tests)?, gaps: [] } }
+        }
+        cs = blood.query.QuerySession.check(owner.clone(), asked.cohort([id for t in tests if t.todo is .Run(id)]))?
+        // Each test compiles by itself, and not with the others.
+        if !cs.is_clean() { fail Wrong { text: rejected(mut cs, sites)? } }
+    }
+    let roster = blood.query.test_cohort_roster([id for t in tests if t.todo is .Run(id)])
+    let prod = blood.query.test_cohort_product(roster.1)
+    let batch = cs.selected_test_batch(prod, roster.0)?
+    let closed = cs.closed_test_batch(batch)?
+    let linked = blood.runner.vm_test_module(closed)?
+    let work = Work.Tests { cases: cases_of(tests, closed)?, gaps: linked.gaps }
+    cs.into_resident(mut state)
+    Checked { sources, module: .Some(linked.module), sites, names: known, shown, work }
+}
+
+/// What every check of a program asks of the compiler but its roots.
+priv struct Asked { pkgs: Vec<blood.PkgMeta>, names: Map<blood.PackageId, str>, target: Vec<u8> }
+
+priv fn Asked.of(asked: Asked, roots: Vec<blood_core.Product>, cohort: Option<(blood_core.ContentDigest, Vec<u8>)>) -> blood.query.QueryRequest {
     let req = evidence_request()
     req.cache_dir = "/run/cache"
     req.checkout = .None
     req.upstream = .Some(KEY)
-    req.scope = .Roots([prod])
+    req.scope = .Roots(roots.clone())
     req.index = .Selection
     req.workers = 1
     req.mode = .Incremental
     req.copy_answers = false
-    req.parameters.insert(blood.query.close_target_key(), blood_core.packed(target))
-    if program.goal is .Tests { req.parameters.insert(blood.query.test_cohort_param_key(roster.1), roster.2.clone()) }
-    for meta in pkgs {
-        if names.get_cloned(meta.id) is .Some(pname) {
+    req.parameters.insert(blood.query.close_target_key(), asked.target.clone())
+    if cohort is .Some((digest, roster)) { req.parameters.insert(blood.query.test_cohort_param_key(digest), roster.clone()) }
+    for meta in asked.pkgs {
+        if asked.names.get_cloned(meta.id) is .Some(pname) {
             if meta.trust is .Std && !req.durable.contains(pname) { req.durable.push(pname.clone()) }
             req.parameters.insert(blood.query.pkg_meta_key(pname), blood_core.packed(meta))
         }
     }
-    let cs = blood.query.QuerySession.check(move owner, req)?
-    if !cs.is_clean() {
-        let contexts = blood.drive.query_issue_contexts(mut cs, sites)
-        let messages = blood.drive.qv2_messages(cs.result.issues.view_of(), contexts) ?? fail Broken { at: "message" }
-        fail Wrong { text: std.text.join(messages, "\n") }
+    req
+}
+
+/// The tests linked together, to run.
+priv fn Asked.cohort(asked: Asked, ids: Vec<blood_core.DefId>) -> blood.query.QueryRequest {
+    let roster = blood.query.test_cohort_roster(ids)
+    asked.of([blood.query.test_cohort_product(roster.1)], .Some((roster.1, roster.2.clone())))
+}
+
+/// What the checker said of a check that isn't clean.
+priv fn rejected(mut cs: blood.query.QuerySession, sites: blood.drive.ImportSites) -> str needs { std.sys.Fs } fails { Broken } {
+    let contexts = blood.drive.query_issue_contexts(mut cs, sites)
+    let messages = blood.drive.qv2_messages(cs.result.issues.view_of(), contexts) ?? fail Broken { at: "message" }
+    std.text.join(messages, "\n")
+}
+
+/// Checks the tests of `ids` each as a root of its own, and refuses those that the compiler says are refused for one
+/// cause alone, with what it said of that cause, as `blood test` does. Returns the tests that it can't tell of.
+priv fn settle(owner: blood.store_v2.Session, asked: Asked, sites: blood.drive.ImportSites, ids: Vec<blood_core.DefId>, mut refused: Map<blood_core.DefId, str>) -> Vec<blood_core.DefId> needs { std.sys.Fs, std.sys.Process } fails { blood.query.QueryFault, Broken } {
+    let req = asked.of([blood.query.member_product(id, .Test) for id in ids], .None)
+    // The compiler says what refuses a test only of an index of all.
+    req.index = .BranchGreen
+    let cs = blood.query.QuerySession.inspect(owner.clone(), req)?
+    defer cs.close()
+    if cs.is_clean() { return [] }
+    let causes: Vec<blood_core.DefId> = []
+    for issue in blood.query.reported_issues(cs.result.issues.view_of()) {
+        let .Some(id) = issue.member_id() else { return ids.clone() }
+        if !causes.contains(id) { causes.push(id) }
     }
-    let (module, work) = match program.goal {
-        .Entry => {
-            let closed = cs.closed(prod)?
-            entry_shape(program, closed)?
-            (link_test_main(closed)?, Work.Entry)
-        }
-        .Tests => {
-            let batch = cs.selected_test_batch(prod, roster.0)?
-            let closed = cs.closed_test_batch(batch)?
-            let linked = blood.runner.vm_test_module(closed)?
-            (linked.module, Work.Tests { cases: cases_of(tests, closed)?, gaps: linked.gaps })
+    let unsure: Vec<bool> = [false for _ in ids]
+    for cause in causes {
+        let attrs = cs.member_refusal_causes(ids.view_of(), cause)
+        if attrs.len() != ids.len() { return ids.clone() }
+        if !attrs.any({ a => a is .Refused }) { for k in 0..ids.len() { if attrs[k] is .Incomplete { unsure[k] = true } }; continue }
+        // The messages of the issues of this cause alone.
+        let all = std.mem.replace(mut cs.result.issues, [i.clone() for i in cs.result.issues if i.member_id() is .Some(m) && m == cause])
+        let text = try rejected(mut cs, sites)
+        cs.result.issues = move all
+        let said = text?
+        for k in 0..ids.len() {
+            match attrs[k] { .Refused => { refused.insert(ids[k], said.clone()) }, .Incomplete => unsure[k] = true, .CleanOrUnblocked => () }
         }
     }
-    cs.into_resident(mut state)
-    let shown = program.shown.clone()
-    shown.push(program.entry_package.clone())
-    Checked { sources: [(p.name.clone(), p.source.clone()) for p in program.packages], module, sites, names: known, shown, work }
+    [ids[k] for k in 0..ids.len() if unsure[k] && !refused.contains(ids[k])]
+}
+
+/// Finds the tests of `ids` that don't compile by halves, as `blood test` does when the compiler can't say. A test
+/// that compiles alone isn't refused, even when it doesn't with the others.
+priv fn sift(owner: blood.store_v2.Session, asked: Asked, sites: blood.drive.ImportSites, ids: Vec<blood_core.DefId>, mut refused: Map<blood_core.DefId, str>) needs { std.sys.Fs, std.sys.Process } fails { blood.query.QueryFault, Broken } {
+    if ids.is_empty() { return }
+    // Read only: a check that's clean would move the store on from `owner`.
+    let cs = blood.query.QuerySession.inspect(owner.clone(), asked.of([blood.query.member_product(id, .Test) for id in ids], .None))?
+    let clean = cs.is_clean()
+    let said = if clean { "" } else { rejected(mut cs, sites)? }
+    cs.close()
+    if clean { return }
+    if ids.len() == 1 { refused.insert(ids[0], said); return }
+    let mid = ids.len() / 2
+    sift(owner, asked, sites, ids.slice(0, mid), mut refused)?
+    sift(owner, asked, sites, ids.slice(mid, ids.len()), mut refused)?
 }
 
 /// Refuses a program that's more than `bytes` and `tokens` allow, before the checker reads it.

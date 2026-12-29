@@ -110,6 +110,8 @@ button.primary:hover:not(:disabled) { background: linear-gradient(#e01b2b, #a005
 .report.failed p { color: var(--glow); font-weight: 600; }
 .report.failed pre { color: #ffc2b3; }
 .report.skipped p { color: var(--ash); }
+.report.refused p { color: #ffd36b; font-weight: 600; }
+.report.refused pre { color: #ffc2b3; }
 .output .note { color: var(--ash); font-family: system-ui, sans-serif; font-size: 0.85rem; margin-top: 0.8rem; }
 .answer { display: flex; gap: 0.5rem; align-items: center; margin: 0.3rem 0 0.6rem; flex-wrap: wrap; }
 .answer .q { color: var(--glow); }
