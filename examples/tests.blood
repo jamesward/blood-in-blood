@@ -1,0 +1,44 @@
+namespace main
+
+@derive(std.Eq, std.Show, Copy) pub struct Bag { ml: u64 }
+pub struct TooMuch { ml: u64 }
+
+/// Takes blood from a donor, who can give 500 ml at most.
+fn draw(ml: u64) -> Bag fails { TooMuch } {
+    if ml > 500 { fail TooMuch { ml } }
+    Bag { ml }
+}
+
+/// Puts two bags into one.
+fn pool(a: Bag, b: Bag) -> Bag { Bag { ml: a.ml + b.ml - 1 } }
+
+test "a donor gives a bag" { assert draw(450)? == Bag { ml: 450 } }
+
+test "a donor can't give too much" {
+    let refused = try { let _ = draw(900)?; false } catch { TooMuch { ml } => ml == 900 }
+    assert refused
+}
+
+// This one finds the bug in `pool`. Mend it, and test again.
+test "pooling loses nothing" {
+    let both = pool(draw(300)?, draw(200)?)
+    assert both.ml == 500
+}
+
+// A prop runs 100 times, with other values each time.
+prop "no bag is bigger than 500 ml" (ml: u16) {
+    let bag = draw(ml.to_u64()) catch { TooMuch { .. } => Bag { ml: 0 } }
+    assert bag.ml <= 500
+}
+
+// Tasks run one after another, and an hour's sleep takes no time.
+test "three donors at once" {
+    provide { std.tasks.Tasks = std.tasks.Tasks.Deterministic } {
+        std.tasks.sleep(std.time.seconds(3600))?
+        let given: Vec<u64> = [450, 300, 500]
+        assert std.tasks.par_map(given) { ml => ml / 50 } == [9, 6, 10]
+    }
+}
+
+@skip("the lab is closed")
+test "the blood is typed" { assert false }

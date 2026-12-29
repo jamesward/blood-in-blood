@@ -407,7 +407,7 @@ test('run needs no tests, and test needs no entry', async () => {
 })
 
 const tasks = (body) => `provide { std.tasks.Tasks = std.tasks.Tasks.Deterministic } {\n${body}\n}`
-test('tasks run, in a test and in a program', async () => {
+test('tasks run, in a test and in a program, and files in memory', async () => {
   const source = `namespace main
 fn doubled() -> Vec<u64> needs { std.tasks.Tasks } { let v: Vec<u64> = [1, 2, 3]; std.tasks.par_map(v) { x => x * 2 } }
 pub fn main.run() -> str { ${tasks('"${doubled()}"')} }
@@ -416,6 +416,7 @@ test "sleeps" { ${tasks('std.tasks.sleep(std.time.seconds(3600))?')} }
 `
   assert.equal(await run(main(source)), '[2, 4, 6]')
   assert.deepEqual(outcomes(await tested(main(source))), ['doubles: passed', 'sleeps: passed'])
+  assert.deepEqual(outcomes(await tested(main('namespace main\ntest "files" { provide { std.sys.MemFs } { std.sys.write_text("/a", "b")?; assert std.sys.Fs.read_text("/a")? == "b" } }\n'))), ['files: passed'])
   // Threads take a capability.
   await refused(main(source.replaceAll('Tasks.Deterministic', 'PoolTasks')), 'service_wiring', '.Scheduler')
 })
@@ -458,9 +459,9 @@ test "vault's own" { assert true }
   for (const n of ['check', 'said']) assert(shown[n].text.includes('987654321'), shown[n].text)
 })
 
+const verify = () => ({ source: readFileSync(at('work/verify.blood'), 'utf8'), shown: true })
 test("Blood's package verify checks a model", async () => {
-  const verify = { source: readFileSync(at('work/verify.blood'), 'utf8'), shown: true }
-  const program = { verify, ...main(readFileSync(at('examples/doors.blood'), 'utf8'), ['verify']) }
+  const program = { verify: verify(), ...main(readFileSync(at('examples/doors.blood'), 'utf8'), ['verify']) }
   const reports = await tested(program)
   assert.deepEqual(outcomes(reports), ['the lock is safe: passed', "a careless lock isn't: failed"])
   assert(reports["a careless lock isn't"].text.includes('on an open door after 2 steps'), reports["a careless lock isn't"].text)
@@ -468,11 +469,14 @@ test("Blood's package verify checks a model", async () => {
 
 // The demo page: each example says what the page says it does.
 const { examples } = await import('../site/examples.mjs')
-const sources = (example) => Object.fromEntries(Object.entries(example.packages).map(([name, { file, deps }]) =>
-  [name, { source: readFileSync(at(`examples/${file}`), 'utf8'), deps }]))
+const sources = (example) => ({
+  ...(Object.values(example.packages).some(({ deps }) => deps.includes('verify')) ? { verify: verify() } : {}),
+  ...Object.fromEntries(Object.entries(example.packages).map(([name, { file, deps }]) => [name, { source: readFileSync(at(`examples/${file}`), 'utf8'), deps }])),
+})
 for (const example of examples) test(`the page's example: ${example.title}`, async () => {
   const ask = (q) => { assert(Object.hasOwn(example.answers ?? {}, q), `nobody answers ${q}`); return example.answers[q] }
   if (example.wrong) await wrong(sources(example), example.wrong)
+  else if (example.tests) assert.deepEqual(outcomes(await tested(sources(example), ask)), Object.entries(example.tests).map(([name, outcome]) => `${name}: ${outcome}`))
   else assert((await run(sources(example), ask)).includes(example.says))
 })
 

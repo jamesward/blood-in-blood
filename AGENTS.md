@@ -24,7 +24,7 @@ Follow the `zen-of-projects` Skill (its "Blood Projects" section); this file rec
 - `wasm/`: the exports. `js/inblood.mjs` calls them, and `js/worker.mjs` is its worker. `stubs.c` stands in for the C functions that WebAssembly doesn't have. `build.sh` writes `work/ld.sh`, which links it.
 - `jail/`: a locked process for each program (`jail.c`), and `inblood.Next` for it. `native/`: the server made of it. `js/native.mjs` is a host of that.
 - `demo/`: the command.
-- `site/`: the demo page, at https://jamesward.github.io/blood-in-blood/. It runs programs with `InbloodWorker`. `./site.sh` puts it with what `build.sh` built in `work/site`: serve that with `python3 -m http.server -d work/site`. `site/examples.mjs` lists its programs, from `examples/`, and the tests run each. CI publishes it to GitHub Pages from `main`.
+- `site/`: the demo page, at https://jamesward.github.io/blood-in-blood/. It runs programs with `InbloodWorker`. `./site.sh` puts it with what `build.sh` built in `work/site`: serve that with `python3 -m http.server -d work/site`. `site/examples.mjs` lists its programs, from `examples/`, and the tests run each. For a program with `verify` in its `deps`, the page adds `verify.blood`. CI publishes it to GitHub Pages from `main`.
 - `stain/`: the page's highlighter, [bloodstain](https://github.com/jamesward/bloodstain) as `stain.wasm`. A package of its own, with its own `package.lock`, since it needs none of the compiler.
 - `open.sh`: the changes to the compiler. `build.sh` clones it into `work/`, which git ignores.
 

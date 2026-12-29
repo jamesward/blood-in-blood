@@ -18,9 +18,11 @@ pub fn main.run() -> str {
 
 You decide what a question means: `name` here could read a database, or draw a shape. The program sees only your answer.
 
+blood-in-blood can also [run a program's tests](#running-tests), and tell you how each ended.
+
 Inside are the front end of Blood's own compiler, which checks the source, and its interpreter, which runs it.
 
-**[Try it in your browser](https://jamesward.github.io/blood-in-blood/)**: write a program, run it, and try to get it out.
+**[Try it in your browser](https://jamesward.github.io/blood-in-blood/)**: write a program, run it or its tests, and try to get it out.
 
 **This is an experiment, and has had no security review.** Read [What keeps a program in](#what-keeps-a-program-in) before you rely on it.
 
@@ -84,7 +86,7 @@ const verify = { source: readFileSync('work/verify.blood', 'utf8'), shown: true 
 const reports = await engine.test({ verify, main: { source, deps: ['verify'] } })
 ```
 
-[`examples/doors.blood`](examples/doors.blood) is such a program:
+[`examples/tests.blood`](examples/tests.blood) has tests of each kind, and [`examples/doors.blood`](examples/doors.blood) checks a model with `verify`. Both are on the [demo page](https://jamesward.github.io/blood-in-blood/), under "Run tests". The second says:
 
 ```console
 $ work/demo test work/library.pack examples/doors.blood work/verify.blood

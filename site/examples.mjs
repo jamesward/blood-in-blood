@@ -1,5 +1,6 @@
 // The programs on the page, from examples/. js/inblood.test.mjs runs each with `answers`, and
-// checks that it says `says`, or that it's wrong with `wrong` in the message.
+// checks that it says `says`, or that it's wrong with `wrong` in the message. One with `tests` has no `main.run`:
+// its tests are run, and end as `tests` has them. Blood's package `verify` is there for one that has it in its `deps`.
 export const examples = [
   {
     id: 'mandelbrot', group: 'Compute', title: 'Mandelbrot',
@@ -34,6 +35,18 @@ export const examples = [
     packages: { bank: { file: 'bank.blood', deps: ['host'] }, main: { file: 'donor.blood', deps: ['bank'] } },
     answers: { 'blood type of Vlad': 'AB-', 'may Vlad give 450 ml? (yes or no)': 'no', 'blood type of Mina': 'O-', 'may Mina give 450 ml? (yes or no)': 'yes' },
     says: 'Vlad: refused\nMina: O-, 450 ml',
+  },
+  {
+    id: 'tests', group: 'Run tests', title: 'Test a blood draw',
+    about: 'test and prop blocks run as the blood test command runs them, tasks too. One finds a bug: mend it, and test again.',
+    packages: { main: { file: 'tests.blood', deps: [] } },
+    tests: { 'a donor gives a bag': 'passed', "a donor can't give too much": 'passed', 'pooling loses nothing': 'failed', 'no bag is bigger than 500 ml': 'passed', 'three donors at once': 'passed', 'the blood is typed': 'skipped' },
+  },
+  {
+    id: 'doors', group: 'Run tests', title: 'Check a model',
+    about: "Blood's package verify tries every state that a door and its lock can reach. It proves one design, and finds how the careless one fails.",
+    packages: { main: { file: 'doors.blood', deps: ['verify'] } },
+    tests: { 'the lock is safe': 'passed', "a careless lock isn't": 'failed' },
   },
   {
     id: 'escape', group: 'Try to get out', title: 'Read a file',

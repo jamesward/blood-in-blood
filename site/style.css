@@ -104,6 +104,12 @@ button.primary:hover:not(:disabled) { background: linear-gradient(#e01b2b, #a005
 .output .wrong { color: #ffc2b3; border-left: 3px solid var(--fresh); padding-left: 0.8rem; white-space: pre-wrap; }
 .output .broken { color: #ffd36b; border-left: 3px solid #d39b00; padding-left: 0.8rem; white-space: pre-wrap; }
 .output .label { display: block; font-family: system-ui, sans-serif; font-size: 0.8rem; letter-spacing: 0.08em; text-transform: uppercase; color: var(--ash); margin-bottom: 0.4rem; }
+.report { margin-bottom: 0.7rem; }
+.report p { margin: 0; color: var(--plasma); }
+.report pre { color: var(--ash); padding: 0.2rem 0 0 1.2rem; white-space: pre-wrap; }
+.report.failed p { color: var(--glow); font-weight: 600; }
+.report.failed pre { color: #ffc2b3; }
+.report.skipped p { color: var(--ash); }
 .output .note { color: var(--ash); font-family: system-ui, sans-serif; font-size: 0.85rem; margin-top: 0.8rem; }
 .answer { display: flex; gap: 0.5rem; align-items: center; margin: 0.3rem 0 0.6rem; flex-wrap: wrap; }
 .answer .q { color: var(--glow); }
