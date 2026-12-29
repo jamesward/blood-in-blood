@@ -47,6 +47,7 @@ priv const ASKED: str = "\u{1}ask "
 priv const KNOWN: str = "\u{1}known"
 priv const TEXTS: str = "\u{1}texts"
 
+@derive(Copy)
 pub struct Limits {
     /// In all, with every time that the program starts over for an answer.
     steps: u64 = 400_000_000
@@ -67,7 +68,7 @@ pub enum Outcome {
 pub struct Run { priv checked: Checked, priv limits: Limits, priv left: u64, priv known: str, priv texts: str, priv asked: Option<str>, priv answered: u64 = 0 }
 
 pub fn Checked.start(checked: Checked, limits: Limits) -> Run {
-    Run { checked: checked.clone(), limits: limits.clone(), left: limits.steps, known: "", texts: "", asked: .None }
+    Run { checked: checked.clone(), limits, left: limits.steps, known: "", texts: "", asked: .None }
 }
 
 /// Answers the question that `go` came back with.
@@ -89,10 +90,9 @@ pub fn Run.go(mut run: Run) -> Outcome fails { Wrong, Broken } {
     let seen = blood.eval.TraceCapture { keep_frames: true }
     let index = blood.eval.eval_callees(m)
     try {
-        match blood.eval.eval_run_traced(m, index, m.entry, [], mut heap, how, mut seen)?.value {
-            blood.eval.Val.Str { s, .. } => Outcome.Done(s)
-            _ => fail Wrong { text: "The entry must return a `str`." }
-        }
+        let value = blood.eval.eval_run_traced(m, index, m.entry, [], mut heap, how, mut seen)?.value
+        if !(value is .Str || value is .StrRef) { fail Wrong { text: "The entry must return a `str`." } }
+        Outcome.Done(blood.eval.heap_str_to_owned(heap, value)?)
     } catch {
         blood.eval.Trap { kind, steps, .. } => {
             if question(m, seen) is .Some(q) {
@@ -174,7 +174,7 @@ priv fn failure(run: Run, m: compiler.BirModule, seen: blood.eval.TraceCapture, 
     for frame in seen.frames {
         let .Some(def) = run.checked.names.get_cloned(name_of(m, frame.func)) else { continue }
         let .Some(place) = run.checked.sites.context(def) else { continue }
-        text.push("\nin ${blood.declared_join(def.ns.clone(), def.label.clone())}")
+        text.push("\nin ${blood.declared_join(def.ns, def.label)}")
         // The message is for the program's author, who may not see the source or the values of the other
         // packages: some can be the host's.
         let shown = run.checked.shown.contains(def.pkg)

@@ -42,7 +42,7 @@ NATIVE=1 ./build.sh
 
 | Needs | |
 |---|---|
-| Blood 0.0.25, git, Python 3, Clang | always |
+| Blood 0.0.26, git, Python 3, Clang | always |
 | `wasm-ld-18` | for WebAssembly. `NO_WASM=1` leaves it out |
 | Linux | for the native server. Without `NATIVE=1` it's left out |
 | 16 GB of memory, about 12 minutes | 8 minutes without the native server |
@@ -182,8 +182,8 @@ An error shows source lines and values only of the entry's package, `main`, and 
 
 These hold for every way of running it:
 
-- **Capabilities:** Blood's checker refuses a package that uses what it wasn't given, and a program's packages are given nothing. It doesn't mind what an entry `needs`, since nobody provides that, so `inblood` refuses an entry with any `needs`, parameters or type parameters.
-- **Packages:** every name that the compiler bound is checked against `deps`. `inblood` does this itself, as Blood 0.0.25 doesn't.
+- **Capabilities:** Blood's checker refuses a package that uses what it wasn't given, and a program's packages are given nothing. It refuses `needs` only on an entry that isn't named `main`, and nobody provides them anyway, so `inblood` refuses an entry with any `needs`, parameters or type parameters.
+- **Packages:** every name that the compiler bound is checked against `deps`. `inblood` does this itself, as Blood 0.0.26 checks the names in a function's body but not those in a type or a signature.
 - **The interpreter:** it runs the program's code as data. No machine code is made from it.
 - **Sizes:** a program's source may have 1 MB and 100,000 tokens unless you allow more, from JavaScript up to 64 MB, and its result and each question 64 MB.
 - **Limits:** 400 million steps, 20 million allocations and 256 MB, and as many questions as you allow. From Blood you can set your own `Limits`. They don't cover checking the source, or all of the interpreter's own memory: the size of the program bounds those, and in the native server its time and memory do too.
@@ -198,7 +198,7 @@ Limit time and memory from outside too, as you would for any program that you do
 
 ## Limits of this version
 
-- It's tied to Blood 0.0.25. `open.sh` makes three private functions of the compiler public, and changes one line of its tracing.
+- It's tied to Blood 0.0.26. `open.sh` makes four private functions of the compiler public, and adds a line to each of two functions of its tracing.
 - A program returns a `str`, and questions and answers are `str`.
 - A package is one file of source.
 

@@ -71,9 +71,6 @@ pub fn check(lib: Library, program: Program) -> Checked fails { Wrong, Broken } 
         } catch {
             Wrong { text } => fail Wrong { text }
             Broken { at } => fail Broken { at }
-            blood.drive.CloseFault.Check { fault } => fail Wrong { text: "${fault.item}: ${blood.drive_core.render_why_human(fault.why)}" }
-            blood.drive.CloseFault.MissingRuntime { missing } => fail Broken { at: "runtime ${missing.len()}" }
-            blood.drive.CloseFault.BodyGap { item, reason } => fail Broken { at: "$item: $reason" }
             blood.eval.Gap { what } => fail Broken { at: what }
             _ => fail Broken { at: "check" }
         }
@@ -108,9 +105,6 @@ pub fn check_next(lib: Library, base: Program) -> Checked needs { Next } fails {
             Wrong { text } if !ready => fail Broken { at: "base: $text" }
             Wrong { text } => fail Wrong { text }
             Broken { at } => fail Broken { at }
-            blood.drive.CloseFault.Check { fault } => fail Wrong { text: "${fault.item}: ${blood.drive_core.render_why_human(fault.why)}" }
-            blood.drive.CloseFault.MissingRuntime { missing } => fail Broken { at: "runtime ${missing.len()}" }
-            blood.drive.CloseFault.BodyGap { item, reason } => fail Broken { at: "$item: $reason" }
             blood.eval.Gap { what } => fail Broken { at: what }
             _ => fail Broken { at: "check" }
         }
@@ -127,11 +121,11 @@ priv struct First { checked: Checked, kept: blood.query.ResidentState, mounted: 
 
 priv fn mount(lib: Library) needs { std.sys.Fs } fails { std.sys.IoError } {
     std.sys.Fs.make_dir_all(LIB)?
-    for (name, bytes) in lib.files { std.sys.Fs.write("$LIB/$name", bytes.clone())? }
+    for (name, bytes) in lib.files { std.sys.Fs.write("$LIB/$name", bytes)? }
 }
 
 /// Checks a program with nothing but the library.
-priv fn first(program: Program) -> First needs { std.sys.Fs, std.sys.Process } fails { Wrong, std.sys.IoError, blood.store_v2.DiskFault, blood.query.QueryFault, blood.drive.CloseFault, Broken, blood.eval.Gap } {
+priv fn first(program: Program) -> First needs { std.sys.Fs, std.sys.Process } fails { Wrong, std.sys.IoError, blood.store_v2.DiskFault, blood.query.QueryFault, Broken, blood.eval.Gap } {
     let (overlay, table) = blood.drive.open_genesis(LIB, KEY, false, blood.drive_core.mem_files()) ?? fail Broken { at: "genesis" }
     std.sys.Fs.remove_tree("/run") ?? ()
     std.sys.Fs.make_dir_all("/run/cache")?
@@ -145,7 +139,7 @@ priv fn first(program: Program) -> First needs { std.sys.Fs, std.sys.Process } f
 }
 
 /// Checks what the store doesn't have yet. `prefix` is the library, for a store that's empty.
-priv fn round(mut state: blood.query.ResidentState, move owner: blood.store_v2.Session, program: Program, mounted: Mounted, move prefix: Option<blood.store_v2.StdGenesis>) -> Checked needs { std.sys.Fs, std.sys.Process } fails { Wrong, std.sys.IoError, blood.store_v2.DiskFault, blood.query.QueryFault, blood.drive.CloseFault, Broken, blood.eval.Gap } {
+priv fn round(mut state: blood.query.ResidentState, move owner: blood.store_v2.Session, program: Program, mounted: Mounted, move prefix: Option<blood.store_v2.StdGenesis>) -> Checked needs { std.sys.Fs, std.sys.Process } fails { Wrong, std.sys.IoError, blood.store_v2.DiskFault, blood.query.QueryFault, Broken, blood.eval.Gap } {
     sized(program)?
     let std_meta = std_meta_of()
     let pkgs: Vec<blood.PkgMeta> = [std_meta, user_package("host", [])]
@@ -162,7 +156,7 @@ priv fn round(mut state: blood.query.ResidentState, move owner: blood.store_v2.S
     let sites = blood.drive.ImportSites {}
     let index = blood.query.MethodIndex { library: mounted.methods.clone() }
     let edits = try {
-        blood.drive.import_query_batch(mut owner, blood.drive.QueryStd {}, delta, .WhenClean, [], 1, names.clone(), mut registry, mut sites, mut index, .Some(mounted.names.clone()))?
+        blood.drive.import_query_batch(mut owner, blood.drive.QueryStd {}, delta, .WhenClean, [], 1, names, mut registry, mut sites, mut index, .Some(mounted.names.clone()))?
     } catch {
         blood.drive.ImportFault.Rejected(all) => fail Wrong { text: blood.drive.qv2_import_text(.Rejected(all), delta, .Compact) }
         blood.drive.ImportFault.Duplicate(name) => fail Wrong { text: blood.drive.qv2_import_text(.Duplicate(name), delta, .Compact) }
@@ -174,7 +168,7 @@ priv fn round(mut state: blood.query.ResidentState, move owner: blood.store_v2.S
     if prefix is .None {
         for entry in owner.admit_catalog()? { held.insert(entry.id, entry.name.clone()) }
         let kept: Vec<blood_core.EditOp> = []
-        for e in edits { if e is .DeleteDef(id) && held.get_cloned(id) is .Some(n) && n.pkg == "std" { continue }; kept.push(e.clone()) }
+        for e in edits { if e is .DeleteDef(id) && held.get_view(id) is .Some(n) && n.pkg == "std" { continue }; kept.push(e.clone()) }
         edits = kept
     }
     only_deps(program, edits, held)?
@@ -183,7 +177,7 @@ priv fn round(mut state: blood.query.ResidentState, move owner: blood.store_v2.S
     let known = Map.new<str, blood_core.DefName>()
     let found: Option<blood_core.DefId> = .None
     for entry in catalog {
-        let full = blood.ingest.vis_label(blood.declared_join(entry.name.ns.clone(), entry.name.label.clone()))
+        let full = blood.ingest.vis_label(blood.declared_join(entry.name.ns, entry.name.label))
         // By package too: another may have a namespace of the same name.
         if entry.name.pkg == program.entry_package && full == program.entry { found = .Some(entry.id) }
         if entry.name.pkg != "std" { known.insert("${entry.name.pkg}:$full", entry.name.clone()) }
@@ -207,7 +201,7 @@ priv fn round(mut state: blood.query.ResidentState, move owner: blood.store_v2.S
             req.parameters.insert(blood.query.pkg_meta_key(pname), blood_core.packed(meta))
         }
     }
-    let cs = blood.query.QuerySession.check_resident(mut state, move owner, req)?
+    let cs = blood.query.QuerySession.check(move owner, req)?
     if !cs.is_clean() {
         let contexts = blood.drive.query_issue_contexts(mut cs, sites)
         let messages = blood.drive.qv2_messages(cs.result.issues.view_of(), contexts) ?? fail Broken { at: "message" }
@@ -286,8 +280,8 @@ priv fn only_deps(program: Program, edits: Vec<blood_core.EditOp>, held: Map<blo
                 .Bound(id) => { let .Some(n) = held.get_cloned(id) else { continue }; if n.pkg == "std" { continue }; n }
             }
             if used.pkg == name.pkg || program.packages.any({ p => p.name == name.pkg && p.deps.contains(used.pkg) }) { continue }
-            let user = blood.declared_join(name.ns.clone(), name.label.clone())
-            fail Wrong { text: "`$user` uses `${blood.declared_join(used.ns.clone(), used.label.clone())}`, but `${used.pkg}` isn't in the `deps` of the package `${name.pkg}`." }
+            let user = blood.declared_join(name.ns, name.label)
+            fail Wrong { text: "`$user` uses `${blood.declared_join(used.ns, used.label)}`, but `${used.pkg}` isn't in the `deps` of the package `${name.pkg}`." }
         }
     }
 }

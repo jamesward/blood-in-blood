@@ -29,6 +29,8 @@ Follow the `zen-of-projects` Skill (its "Blood Projects" section); this file rec
 ## Exceptions
 
 - There's no `workspace.blood` and no `package.lock`: the packages are built inside the compiler's workspace, since it's no package that others can depend on. `build.sh` pins the version.
+- `only_deps` stays: Blood 0.0.26 refuses a function body's use of a package that isn't in `deps` (`undeclared_dep`), but not a type's or a signature's. The tests `a package reaches only what it names: a type` and `: a signature` fail without it.
+- `check_next` reuses the compiler's session between the base and the edit, but not its cache: Blood 0.0.26 removed `QuerySession.check_resident` with `blood daemon`.
 
 ## Rules
 
@@ -44,6 +46,6 @@ The attacker writes the packages' source and so chooses the questions, the resul
 - `js/` holds nothing that grows with the square of what a program says, and takes no more than `MOST` bytes of it. What it gives the WebAssembly module it frees.
 - The jail reads only fd 0 and writes only fds 1 and 2: fd 2 is the host's.
 - An error shows source and values only of the entry's package and those in `Program.shown`.
-- The checker allows any `needs` on the entry, since nobody provides them: `entry_shape` refuses them, and what the linker would refuse as if it were at fault.
+- The checker allows `needs` on an entry named `main` or `<ns>.main`, and nobody provides them: `entry_shape` refuses them on any entry, and what the linker would refuse as if it were at fault.
 - Checking has no limit of its own, so `Program.bytes` and `Program.tokens` bound the source before it's checked. The jail's limits on time and memory start before checking.
 - Still open: the WebAssembly module's memory grows by a few MB now and then with large programs, so `Inblood` makes a new instance past `renew` bytes. Nothing leaks: what's in use after each run is the same. The compiler's allocator for WebAssembly (`compiler/llvm/runtime/freestanding.blood`) leaves free memory in pieces, and memory never shrinks. In WebAssembly, where there's no clock, the host stops a worker that takes too long. `deps` don't cover method calls on values that a dep returns.
