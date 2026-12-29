@@ -5,7 +5,7 @@ import { Socket } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
-import { MOST, PROGRAM, TOKENS, packed, Wrong } from './inblood.mjs'
+import { MOST, PROGRAM, SECONDS, TOKENS, packed, Wrong } from './inblood.mjs'
 
 export class Native {
   #next = 0
@@ -18,7 +18,7 @@ export class Native {
    * `base` is a small program like those to come, as `run` takes it. `jobs` run at once, each for `seconds` and in
    * `megabytes` of memory, checking included. `program`, `tokens` and `questions` are as for `Inblood`.
    */
-  constructor(path, library, base, { jobs = 1, seconds = 25, megabytes = 1100, program = PROGRAM, tokens = TOKENS, questions = Infinity } = {}) {
+  constructor(path, library, base, { jobs = 1, seconds = SECONDS, megabytes = 1100, program = PROGRAM, tokens = TOKENS, questions = Infinity } = {}) {
     if (!(program <= MOST)) throw new Error(`a program may have at most ${MOST} bytes`)
     Object.assign(this, { program, questions })
     this.dir = mkdtempSync(join(tmpdir(), 'inblood-'))

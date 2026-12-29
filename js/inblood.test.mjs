@@ -1,21 +1,24 @@
 // node --test js/inblood.test.mjs   (after ./build.sh). Also runs the examples of site/examples.mjs.
 // ENGINE=native node --test js/inblood.test.mjs   (after NATIVE=1 ./build.sh): the same of the native engine.
+// ENGINE=worker node --test js/inblood.test.mjs   the same of InbloodWorker.
 import assert from 'node:assert/strict'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { Inblood, MOST, Wrong } from './inblood.mjs'
+import { Inblood, InbloodWorker, MOST, PROGRAM, RENEW, SECONDS, TOKENS, Wrong } from './inblood.mjs'
 import { Native } from './native.mjs'
 
 const at = (path) => new URL('../' + path, import.meta.url)
-const native = process.env.ENGINE === 'native'
+const native = process.env.ENGINE === 'native', worker = process.env.ENGINE === 'worker'
 const module = native ? null : new WebAssembly.Module(readFileSync(at('work/inblood.wasm'))), library = native ? null : readFileSync(at('work/library.pack'))
 const main = (source, deps = ['host']) => ({ main: { source, deps } })
 // One server for all: what one program does mustn't show in the next.
-const server = native ? new Native(at('work/native').pathname, at('work/library.pack').pathname, main('namespace main\npub fn main.run() -> str { "base ${1u64}" }\n'), { jobs: 4 }) : null
+const server = native ? new Native(at('work/native').pathname, at('work/library.pack').pathname, main('namespace main\npub fn main.run() -> str { "base ${1u64}" }\n'), { jobs: 4 }) : worker ? new InbloodWorker(module, library) : null
 if (server) test.after(() => server.close())
 const engine = () => server ?? new Inblood(module, library)
+// An engine of its own, with these limits.
+const make = (options) => native ? new Native(at('work/native').pathname, at('work/library.pack').pathname, body('""'), options) : worker ? new InbloodWorker(module, library, options) : new Inblood(module, library, options)
 const run = (packages, ask) => engine().run(packages, ask)
 const body = (lines) => main(`namespace main\npub fn main.run() -> str {\n${lines}\n}\n`)
 const wrong = (packages, ...words) => assert.rejects(run(packages), (e) => {
@@ -176,7 +179,6 @@ test('a program with too many tokens is wrong before it is checked, and a host c
   await wrong(list(60_000), 'too big', '100000 tokens')
   // Holes in a string count too.
   await wrong(body(`"\${${'1 + '.repeat(60_000)}1}"`), 'too big', '100000 tokens')
-  const make = (options) => native ? new Native(at('work/native').pathname, at('work/library.pack').pathname, body('""'), options) : new Inblood(module, library, options)
   const roomy = make({ program: 2 << 20, tokens: 20 }), wide = ' '.repeat(3 << 19)
   try {
     assert.equal(await roomy.run(body(`""${wide}`)), '')
@@ -185,18 +187,88 @@ test('a program with too many tokens is wrong before it is checked, and a host c
 })
 
 test('asks no more questions than the host answers', async () => {
-  const limited = native ? new Native(at('work/native').pathname, at('work/library.pack').pathname, body('""'), { questions: 3 }) : new Inblood(module, library, { questions: 3 })
+  const limited = make({ questions: 3 })
   try {
     await assert.rejects(limited.run(body('let out = ""\nfor i in 0..10u64 { out.push(host.ask("$i")) }\nout'), (q) => q), (e) => e instanceof Wrong && e.message.includes('more than 3 questions'))
     assert.equal(await limited.run(body('"${host.ask("a")}${host.ask("b")}${host.ask("c")}"'), (q) => q), 'abc')
   } finally { limited.close?.() }
 })
 
-test('an engine whose memory has grown makes a new instance for the next program', { skip: native }, async () => {
+test('an engine whose memory has grown makes a new instance for the next program', { skip: native || worker }, async () => {
   const renewed = new Inblood(module, library, { renew: 0 }), first = renewed.wasm
   assert.equal(await renewed.run(body('host.ask("a")'), (q) => q), 'a')
   assert.equal(await renewed.run(body('host.ask("b")'), (q) => q), 'b')
   assert.notEqual(renewed.wasm, first)
+})
+
+test('memory is no bigger after a run than after the first', { skip: native || worker }, async () => {
+  // About 4 MB of source. The compiler's allocator leaves free memory in pieces, so memory grew every few runs when
+  // each started where the last one ended.
+  const big = new Inblood(module, library, { program: 5 << 20, renew: Infinity })
+  const program = body(`let s = "${'x'.repeat(4 << 20)}"\n"\${s.len()}"`)
+  assert.equal(await big.run(program), String(4 << 20))
+  const size = big.wasm.memory.buffer.byteLength
+  for (let i = 0; i < 5; i++) {
+    assert.equal(await big.run(program), String(4 << 20))
+    assert.equal(big.wasm.memory.buffer.byteLength, size)
+  }
+})
+
+test('a program that needs more memory than the host gives is wrong, checking too, and the engine goes on', async () => {
+  // More than 1.4 GB to check: more than a process of the native server has, and in WebAssembly more than the
+  // module can get.
+  const roomy = make({ program: 2 << 20, tokens: 1_000_000 })
+  try {
+    await assert.rejects(roomy.run(body(`let v: Vec<u64> = [${'1, '.repeat(340_000)}1]\n"\${v.len()}"`)), (e) => e instanceof Wrong && e.message.includes('too much memory'))
+    assert.equal(await roomy.run(body('"${6u64 * 7}"')), '42')
+  } finally { roomy.close?.() }
+})
+
+test("the module's memory has a limit", { skip: native || worker }, () => {
+  const memory = new WebAssembly.Instance(module, {}).exports.memory, most = Number(readFileSync(at('build.sh'), 'utf8').match(/MEMORY:-(\d+)/)[1]) << 4
+  assert.throws(() => memory.grow(most - memory.buffer.byteLength / 65536 + 1), RangeError)
+})
+
+test("a program's time counts on the caller's thread too, once it's checked", { skip: native || worker }, async () => {
+  await assert.rejects(new Inblood(module, library, { seconds: 0.001 }).run(body('""')), (e) => e instanceof Wrong && e.message.includes('too long'))
+})
+
+test('a worker is stopped in the middle of checking, and a new one takes its place', { skip: native }, async () => {
+  // About 6 seconds to check and run here.
+  const quick = new InbloodWorker(module, library, { seconds: 1, tokens: 1_000_000 })
+  try {
+    await quick.ready
+    const from = performance.now()
+    await assert.rejects(quick.run(body(`let v: Vec<u64> = [${'1, '.repeat(60_000)}1]\n"\${v.len()}"`)), (e) => e instanceof Wrong && e.message.includes('too long'))
+    assert(performance.now() - from < 4000)
+    // A second is too little for any program: `a worker can be stopped` runs one in the new worker.
+    assert.equal(typeof await quick.ready, 'number')
+  } finally { quick.close() }
+})
+
+test("the time that a worker's program waits for an answer isn't counted", { skip: native }, async () => {
+  const patient = new InbloodWorker(module, library, { seconds: 5 })
+  try {
+    assert.equal(await patient.run(body('host.ask("x")'), () => new Promise((done) => setTimeout(done, 6000, 'late'))), 'late')
+  } finally { patient.close() }
+})
+
+test('a worker can be stopped', { skip: native }, async () => {
+  const one = new InbloodWorker(module, library)
+  try {
+    const running = one.run(body('let n: u64 = 0\nwhile n != 1 { n = (n + 2) % 1_000_000 }\n""'))
+    setTimeout(() => one.stop(), 500)
+    await assert.rejects(running, (e) => !(e instanceof Wrong) && e.message.includes('stopped'))
+    assert.equal(await one.run(body('"${6u64 * 7}"')), '42')
+  } finally { one.close() }
+})
+
+test('the README says what the code does', async () => {
+  const readme = readFileSync(at('README.md'), 'utf8'), memory = Number(readFileSync(at('build.sh'), 'utf8').match(/MEMORY:-(\d+)/)[1])
+  for (const row of [`| \`program\` | ${PROGRAM >> 20} MB |`, `| \`tokens\` | ${TOKENS.toLocaleString('en')} |`, `| \`renew\` | ${RENEW >> 30} GB |`, `| \`seconds\` | ${SECONDS} |`, `| \`MEMORY\` | ${memory} |`]) assert(readme.includes(row), row)
+  assert.match(readFileSync(at('js/native.mjs'), 'utf8'), /seconds = SECONDS/)
+  // The example for WebAssembly is the one that a program from a stranger needs.
+  assert.match(readme.split('## In WebAssembly')[1].split('```')[1], /new InbloodWorker\(/)
 })
 
 // Only a process that got out of the interpreter can say so, so a script stands in for the server.
@@ -210,16 +282,18 @@ test("a reply that's bigger than any program's is refused", { skip: !native }, a
 })
 
 test('an engine refuses a second program while one runs', { skip: native }, async () => {
-  const one = new Inblood(module, library)
-  let answer
-  const first = one.run(body('host.ask("a")'), () => new Promise((done) => { answer = done }))
+  const one = server ?? new Inblood(module, library)
+  let answer, asked
+  const waiting = new Promise((done) => { asked = done })
+  const first = one.run(body('host.ask("a")'), () => new Promise((done) => { answer = done; asked() }))
   await assert.rejects(one.run(body('""')), /one program at a time/)
+  await waiting
   answer('mine')
   assert.equal(await first, 'mine')
   assert.equal(await one.run(body('""')), '')
 })
 
-test('frees what it gives the module', { skip: native }, async () => {
+test('frees what it gives the module', { skip: native || worker }, async () => {
   const one = new Inblood(module, library), real = one.wasm, held = new Set()
   one.wasm = {
     ...real,

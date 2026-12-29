@@ -1,4 +1,5 @@
 import { examples } from './examples.mjs'
+import { InbloodWorker, Wrong } from './inblood.mjs'
 
 const $ = (id) => document.getElementById(id)
 const ui = { example: $('example'), about: $('about'), tabs: $('tabs'), source: $('source'), paint: $('paint'), run: $('run'), stop: $('stop'), share: $('share'), status: $('status'), output: $('output') }
@@ -18,17 +19,7 @@ const loaded = (async () => {
 })()
 fetch('inblood.wasm', { method: 'HEAD' }).then((r) => { const n = Number(r.headers.get('content-length')); if (n) $('size').textContent = `${(n / 1e6).toFixed(1)} MB` }).catch(() => {})
 
-let worker = null, ready = null
-const start = async () => {
-  const { module, library } = await loaded
-  worker = new Worker('worker.mjs', { type: 'module' })
-  ready = new Promise((resolve, reject) => {
-    worker.onmessage = ({ data }) => data.type === 'ready' ? resolve(data.ms) : reject(new Error(data.text))
-    worker.onerror = (e) => reject(new Error(e.message || 'the worker failed to start'))
-  })
-  worker.postMessage({ type: 'init', module, library })
-  return ready
-}
+let engine = null
 
 // --- Highlighting ---------------------------------------------------------------------------
 // bloodstain, in a module of its own that imports nothing: Blood's own `syntax` package reads the code.
@@ -140,9 +131,9 @@ const play = (all) => {
 }
 
 // How long a program may compute, not counting the time that it waits for an answer. A WebAssembly module has no
-// clock, so the page stops its worker.
+// clock, so InbloodWorker ends the worker that runs it.
 const LIMIT = 30
-let stopping = null
+let stopped = false
 
 const run = async () => {
   clearInterval(frames)
@@ -151,62 +142,45 @@ const run = async () => {
   ui.stop.disabled = false
   status('Checking and running…', true)
   const program = Object.fromEntries(Object.entries(packages).map(([name, { source, deps }]) => [name, { source, deps }]))
+  const from = performance.now(), ready = engine.ready
+  stopped = false
   try {
-    const answer = await new Promise((resolve) => {
-      let clock
-      const wind = () => { clock = setTimeout(() => resolve({ type: 'late' }), LIMIT * 1000) }
-      stopping = () => { clearTimeout(clock); resolve({ type: 'stopped' }) }
-      worker.onmessage = async ({ data }) => {
-        clearTimeout(clock)
-        if (data.type === 'ask') {
-          const text = await asked(data.question)
-          status('Checking and running…', true)
-          wind()
-          worker.postMessage({ type: 'answer', text })
-        } else resolve(data)
-      }
-      worker.onerror = (e) => resolve({ type: 'broken', text: e.message || 'the worker failed' })
-      wind()
-      worker.postMessage({ type: 'run', packages: program })
+    const text = await engine.run(program, async (question) => {
+      const answer = await asked(question)
+      status('Checking and running…', true)
+      return answer
     })
-    stopping = null
-    if (answer.type === 'done') {
-      const all = answer.text.split('\f').filter((f) => f.length)
-      if (all.length > 1) play(all)
-      else ui.output.append(el('pre', /[@#%●]/.test(answer.text) && answer.text.includes('\n') ? 'said art' : 'said', answer.text))
-      status(`Done in ${seconds(answer.ms)}.`)
-    } else if (answer.type === 'wrong') {
+    const all = text.split('\f').filter((f) => f.length)
+    if (all.length > 1) play(all)
+    else ui.output.append(el('pre', /[@#%●]/.test(text) && text.includes('\n') ? 'said art' : 'said', text))
+    status(`Done in ${seconds(performance.now() - from)}.`)
+  } catch (e) {
+    if (stopped) ui.output.append(el('p', 'note', 'Stopped. The worker that ran it is gone, and a new one takes its place.'))
+    else if (e instanceof Wrong) {
       const box = el('pre', 'wrong')
-      box.append(el('span', 'label', 'Wrong: the program is at fault'), answer.text)
+      box.append(el('span', 'label', 'Wrong: the program is at fault'), e.message)
       ui.output.append(box)
-      status(`Refused in ${seconds(answer.ms)}.`)
-    } else if (answer.type === 'late' || answer.type === 'stopped') {
-      worker.terminate()
-      if (answer.type === 'late') {
-        const box = el('pre', 'wrong')
-        box.append(el('span', 'label', 'Wrong: the program is at fault'), `The program ran for more than ${LIMIT} seconds, and was stopped.`)
-        ui.output.append(box)
-      } else ui.output.append(el('p', 'note', 'Stopped. The worker that ran it is gone, and a new one takes its place.'))
-      ui.stop.disabled = true
-      status('Starting a new worker…', true)
-      const ms = await start()
-      status(`Ready again in ${seconds(ms)}.`)
+      status(`Refused in ${seconds(performance.now() - from)}.`)
     } else {
       const box = el('pre', 'broken')
-      box.append(el('span', 'label', 'Broken: a fault of inblood, or of this page'), answer.text)
+      box.append(el('span', 'label', 'Broken: a fault of inblood, or of this page'), e.message)
       ui.output.append(box)
       status('Broken.')
-      worker.terminate()
-      await start()
     }
   } finally {
+    // A program that took too long, or was stopped, ended its worker.
+    if (engine.ready !== ready) {
+      ui.stop.disabled = true
+      status('Starting a new worker…', true)
+      try { status(`Ready again in ${seconds(await engine.ready)}.`) } catch (e) { status(`Couldn't start: ${e.message}`) }
+    }
     ui.run.disabled = false
     ui.stop.disabled = true
   }
 }
 
 ui.run.onclick = run
-ui.stop.onclick = () => stopping?.()
+ui.stop.onclick = () => { stopped = true; engine.stop() }
 
 // --- Start ---------------------------------------------------------------------------------------
 if (location.hash.length > 1) {
@@ -220,10 +194,11 @@ if (location.hash.length > 1) {
 } else await choose(examples[0])
 
 try {
-  await loaded
+  const { module, library, ms: load } = await loaded
   status('Opening the library…', true)
-  const ms = await start()
-  const { ms: load } = await loaded
+  // Each question starts the program over, and a person answers it.
+  engine = new InbloodWorker(module, library, { questions: 100, seconds: LIMIT })
+  const ms = await engine.ready
   status(`Ready. Downloaded and compiled in ${seconds(load)}, library opened in ${seconds(ms)}.`)
   ui.run.disabled = false
 } catch (e) {

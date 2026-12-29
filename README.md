@@ -32,7 +32,7 @@ Inside are the front end of Blood's own compiler, which checks the source, and i
 | [Native server](#as-a-native-server) | Linux | 0.3 s | The Linux kernel: each program has a process of its own, locked in with seccomp |
 | [Blood library](#from-blood) | Wherever Blood does | | **Nothing** |
 
-For source from strangers, take one of the first two. WebAssembly is the thicker wall, and the native server the faster one. The times are from a 4-core cloud machine, after the engine has started.
+For source from strangers, take one of the first two: in WebAssembly with `InbloodWorker`, which stops a program that takes too long. WebAssembly is the thicker wall, and the native server the faster one. The times are from a 4-core cloud machine, after the engine has started.
 
 ## Build
 
@@ -65,35 +65,40 @@ Hello, Zoë! Hello, Zoë!
 
 ```js
 import { readFileSync } from 'node:fs'
-import { Inblood, Wrong } from './js/inblood.mjs'
+import { InbloodWorker, Wrong } from './js/inblood.mjs'
 
 const module = new WebAssembly.Module(readFileSync('work/inblood.wasm'))
-const engine = new Inblood(module, readFileSync('work/library.pack'))
+const engine = new InbloodWorker(module, readFileSync('work/library.pack'))
 
 const source = readFileSync('examples/greet.blood', 'utf8')
 const answers = { name: 'Zoë', times: '2' }
 const text = await engine.run({ main: { source, deps: ['host'] } }, async (question) => Object.hasOwn(answers, question) ? answers[question] : '')
+engine.close()
 ```
 
 `run` takes the program's packages by name, and calls `main.run` in the package `main`. `deps` are the packages that it may use, and `host` is the one with `host.ask`.
 
+- `InbloodWorker` runs the program in a worker: a worker thread in Node, a `Worker` in a browser. It needs `js/worker.mjs` beside `js/inblood.mjs`. When a program computes for more than `seconds`, checking included, it ends the worker, and the program is [`Wrong`](#when-a-program-is-wrong). A new worker takes its place, and `ready` says when it has opened the library. `stop()` ends a program in the same way, and its `run` throws. The demo page uses it.
+- `Inblood` is the same engine on your own thread. It can't be stopped while it computes, so it holds `seconds` only once the program is checked, and at each question: a big program's checking alone can take minutes. Give it only programs that you trust, or run it in a worker that you end yourself.
 - One engine runs one program at a time, refuses a second, and runs as many after another as you like.
-- The program chooses the questions. Look them up with `Object.hasOwn`, or in a `Map`. After an error that isn't [`Wrong`](#when-a-program-is-wrong), or one that your own function throws, make a new engine.
-- `run` blocks while the program computes, and the module has no clock. In a browser, call it in a worker, and terminate the worker when a program takes too long: the demo page does after 30 seconds.
-- The module's memory never shrinks. What a program leaves in use is freed, but the free memory is in pieces, so with large programs the memory grows by a few MB now and then. Once it has more than `renew` bytes, the engine makes a new instance before the next program.
+- The program chooses the questions. Look them up with `Object.hasOwn`, or in a `Map`. After an error that isn't `Wrong`, or one that your own function throws, make a new engine.
+- Each run starts from the memory that the engine had once it opened the library, so nothing of one program is left in the next, and the memory is no bigger than the largest run needed. It never shrinks, so once it has more than `renew` bytes, the engine makes a new instance before the next program.
+- The module's memory has at most 2 GB, `MEMORY` MB when you build it. A program that needs more, to check or to run, is `Wrong`.
 
-The third argument has the limits, all of them optional:
+The third argument has the limits, all of them optional, for `InbloodWorker` and `Inblood` alike:
 
 ```js
-new Inblood(module, library, { program: 1 << 20, tokens: 100_000, questions: 100, renew: 1 << 30 })
+new InbloodWorker(module, library, { program: 1 << 20, tokens: 100_000, questions: 100, renew: 1 << 30, seconds: 25 })
 ```
 
 | | Default | |
 |---|---|---|
-| `program` | 1 MB | The most bytes of a packed program, up to 64 MB. Checking has no limit of its own: a program of 64 MB took 1.6 GB of memory to check |
+| `program` | 1 MB | The most bytes of a packed program, up to 64 MB. A program of 64 MB took 1.6 GB of memory to check |
 | `tokens` | 100,000 | The most tokens of its source. A list of 340,000 values, in 1 MB, takes more than 1.4 GB to check |
 | `questions` | none | The most questions that a program may ask. Each starts the program over, so set it if answering costs something |
 | `renew` | 1 GB | The size of the module's memory that makes a new instance |
+| `seconds` | 25 | How long a program may compute, checking included. The time that it waits for answers doesn't count |
+| `MEMORY` | 2048 | Not an option, but what `build.sh` takes: the most MB of the module's memory |
 
 ## As a native server
 
@@ -136,6 +141,8 @@ loop {
 
 A `Program` also has `bytes` and `tokens`, the most of its source, as `program` and `tokens` are from JavaScript, and `shown`, which the next section has.
 
+This is for programs that you trust. It runs in your process, and nothing limits the time and memory of checking but the size of the program: in WebAssembly, one of 4 MB took 2.4 GB and two minutes to check. For a program from a stranger, call it inside the jail, as [`native/`](native) does, or take one of the other two ways.
+
 [`demo/main.blood`](demo/main.blood) is a whole program. Yours has to be built where `build.sh` builds these: copy it into `work/blood/apps/`.
 
 To make a native server of your own, `inblood.check_next` checks a program as an edit of another, and the package `jail` has the locked processes. [`native/`](native) puts the two together.
@@ -151,7 +158,7 @@ in main.run at main/main.blood:5:4
     local1 = 4
 ```
 
-Any other error is a fault of this library or of the host. In Blood the two are the failures `Wrong` and `Broken`. One difference: a WebAssembly host has no clock, so there you stop what takes too long yourself.
+Any other error is a fault of this library or of the host. In Blood the two are the failures `Wrong` and `Broken`. One difference: the module has no clock, and nor has Blood a limit on the time of checking, so `InbloodWorker` and the native server stop what takes too long from outside.
 
 ## How asking works
 
@@ -186,7 +193,7 @@ These hold for every way of running it:
 - **Packages:** every name that the compiler bound is checked against `deps`. `inblood` does this itself, as Blood 0.0.26 checks the names in a function's body but not those in a type or a signature.
 - **The interpreter:** it runs the program's code as data. No machine code is made from it.
 - **Sizes:** a program's source may have 1 MB and 100,000 tokens unless you allow more, from JavaScript up to 64 MB, and its result and each question 64 MB.
-- **Limits:** 400 million steps, 20 million allocations and 256 MB, and as many questions as you allow. From Blood you can set your own `Limits`. They don't cover checking the source, or all of the interpreter's own memory: the size of the program bounds those, and in the native server its time and memory do too.
+- **Limits:** 400 million steps, 20 million allocations and 256 MB, and as many questions as you allow. From Blood you can set your own `Limits`. They don't cover checking the source, or all of the interpreter's own memory. Around those, from outside: in the native server the time and memory of its process, and in WebAssembly the module's 2 GB, and the time that `InbloodWorker` allows. The Blood library has only the size of the program.
 
 That's a whole compiler, so expect it to have holes. What stops a program that finds one depends on the way:
 
@@ -201,12 +208,14 @@ Limit time and memory from outside too, as you would for any program that you do
 - It's tied to Blood 0.0.26. `open.sh` makes four private functions of the compiler public, and adds a line to each of two functions of its tracing.
 - A program returns a `str`, and questions and answers are `str`.
 - A package is one file of source.
+- The compiler's allocator for WebAssembly leaves free memory in pieces. Since each run starts from the same memory, that no longer adds up from one run to the next.
 
 ## Test
 
 ```bash
 node --test js/inblood.test.mjs
 ENGINE=native node --test js/inblood.test.mjs   # the same tests, of the native server
+ENGINE=worker node --test js/inblood.test.mjs   # and of InbloodWorker
 jail/test.sh                                    # the locked processes by themselves
 ```
 

@@ -10,6 +10,8 @@ Follow the `zen-of-projects` Skill (its "Blood Projects" section); this file rec
 ./build.sh && node --test js/inblood.test.mjs
 ```
 
+`ENGINE=worker node --test js/inblood.test.mjs` runs the same tests of `InbloodWorker`. `MEMORY` sets the most MB of the module's memory (2048).
+
 `NATIVE=1 ./build.sh` also builds `work/native`, for Linux: test it with `ENGINE=native node --test js/inblood.test.mjs`, and the jail with `jail/test.sh`. `NO_WASM=1 ./build.sh` leaves out the WebAssembly module. To only check: copy the packages into `work/blood/apps/`, and run `blood check inblood wasm demo jail native` in `work/blood`.
 
 ## Maintenance routine
@@ -19,10 +21,10 @@ Follow the `zen-of-projects` Skill (its "Blood Projects" section); this file rec
 ## Layout
 
 - `inblood/`: the library. `library.blood` seals the standard library, `check.blood` checks a program, `run.blood` runs it and has the source of the package `host`.
-- `wasm/`: the exports. `js/inblood.mjs` calls them. `stubs.c` stands in for the C functions that WebAssembly doesn't have.
+- `wasm/`: the exports. `js/inblood.mjs` calls them, and `js/worker.mjs` is its worker. `stubs.c` stands in for the C functions that WebAssembly doesn't have. `build.sh` writes `work/ld.sh`, which links it.
 - `jail/`: a locked process for each program (`jail.c`), and `inblood.Next` for it. `native/`: the server made of it. `js/native.mjs` is a host of that.
 - `demo/`: the command.
-- `site/`: the demo page, at https://jamesward.github.io/blood-in-blood/. `./site.sh` puts it with what `build.sh` built in `work/site`: serve that with `python3 -m http.server -d work/site`. `site/examples.mjs` lists its programs, from `examples/`, and the tests run each. CI publishes it to GitHub Pages from `main`.
+- `site/`: the demo page, at https://jamesward.github.io/blood-in-blood/. It runs programs with `InbloodWorker`. `./site.sh` puts it with what `build.sh` built in `work/site`: serve that with `python3 -m http.server -d work/site`. `site/examples.mjs` lists its programs, from `examples/`, and the tests run each. CI publishes it to GitHub Pages from `main`.
 - `stain/`: the page's highlighter, [bloodstain](https://github.com/jamesward/bloodstain) as `stain.wasm`. A package of its own, with its own `package.lock`, since it needs none of the compiler.
 - `open.sh`: the changes to the compiler. `build.sh` clones it into `work/`, which git ignores.
 
@@ -47,5 +49,9 @@ The attacker writes the packages' source and so chooses the questions, the resul
 - The jail reads only fd 0 and writes only fds 1 and 2: fd 2 is the host's.
 - An error shows source and values only of the entry's package and those in `Program.shown`.
 - The checker allows `needs` on an entry named `main` or `<ns>.main`, and nobody provides them: `entry_shape` refuses them on any entry, and what the linker would refuse as if it were at fault.
-- Checking has no limit of its own, so `Program.bytes` and `Program.tokens` bound the source before it's checked. The jail's limits on time and memory start before checking.
-- Still open: the WebAssembly module's memory grows by a few MB now and then with large programs, so `Inblood` makes a new instance past `renew` bytes. Nothing leaks: what's in use after each run is the same. The compiler's allocator for WebAssembly (`compiler/llvm/runtime/freestanding.blood`) leaves free memory in pieces, and memory never shrinks. In WebAssembly, where there's no clock, the host stops a worker that takes too long. `deps` don't cover method calls on values that a dep returns.
+- Checking has no limit of its own, so `Program.bytes` and `Program.tokens` bound the source before it's checked, and each host bounds its time and memory from outside:
+  - The native server: the jail's limits on CPU time, the clock and address space start before checking.
+  - WebAssembly: the module's memory has at most `MEMORY` MB (`--max-memory` in `work/ld.sh`), and the trap past it is `Wrong`, as in `native/main.c`. `InbloodWorker` ends its worker past `seconds`. `Inblood` on the caller's thread can't be interrupted, and holds `seconds` only after checking and at questions.
+  - The Blood library (`inblood.check` called in a host's own process) has nothing but `bytes` and `tokens`: it's for programs that the host trusts, or inside the jail. hey3d calls it only inside the jail.
+- Each run of `Inblood` starts from a copy of the memory and the exported globals (the stack pointer) as they were once the library was open, so nothing of a run is left in the next. That's all of the module's state: the allocator's is in memory, and the table never changes.
+- Still open: the compiler's allocator for WebAssembly (`compiler/llvm/runtime/freestanding.blood`) leaves free memory in pieces, and memory never shrinks. Starting each run from the same memory keeps that from adding up, and `renew` makes a new instance after a run that grew it past 1 GB. `deps` don't cover method calls on values that a dep returns.
