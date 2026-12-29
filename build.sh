@@ -1,10 +1,12 @@
 #!/bin/sh
 # Builds into work/: `demo`, library.pack and, unless NO_WASM is set, inblood.wasm and stain.wasm. About 8 minutes.
 # With NATIVE set, also `native`, for Linux: about 4 minutes more.
-# Needs blood 0.0.25, git, python3 and 16 GB of memory, clang, and for WebAssembly wasm-ld 18.
+# Needs blood 0.0.26, git, python3 and 16 GB of memory, clang, and for WebAssembly wasm-ld 18.
 set -eu
 cd "$(dirname "$0")"; here=$PWD; mkdir -p work
-[ -d work/blood ] || git clone -q --depth 1 -b v0.0.25 https://github.com/anomalyco/blood work/blood
+# A clone of another release is no use.
+[ "$(git -C work/blood describe --tags --exact-match 2>/dev/null)" = v0.0.26 ] || rm -rf work/blood
+[ -d work/blood ] || git clone -q --depth 1 -b v0.0.26 https://github.com/anomalyco/blood work/blood
 sh open.sh work/blood
 # The compiler is no package that others can depend on, so these are built inside its workspace.
 for p in inblood wasm demo jail native; do rm -rf "work/blood/apps/$p"; cp -r "$p" work/blood/apps/; done

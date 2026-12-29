@@ -2,6 +2,6 @@ Package {
     name: "inblood"
     version: "0.1.0"
     src: "."
-    deps: [Dep { name: "blood", caps: [.Net] }]
+    deps: [Dep { name: "blood", caps: [.Net] }, Dep { name: "blood_core", caps: [] }]
     caps: [.Net]
 }

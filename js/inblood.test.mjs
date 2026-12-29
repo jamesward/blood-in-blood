@@ -108,11 +108,13 @@ test('reaches nothing of the machine', async () => {
 })
 
 test('the entry takes nothing and needs nothing', async () => {
-  for (const head of ['main.run<T>()', 'main.run(x: u64)']) await wrong(main(`namespace main\npub fn ${head} -> str { "" }\n`), 'must take nothing')
-  // Nobody provides what the entry needs, so the checker doesn't mind what that is.
+  // Blood refuses an entry's unused type parameter before `inblood` looks at it.
+  for (const [head, why] of [['main.run<T>()', 'unsupported generics'], ['main.run(x: u64)', 'must take nothing']]) await wrong(main(`namespace main\npub fn ${head} -> str { "" }\n`), why)
+  // Nobody provides what the entry needs. Blood refuses `needs` on an entry that isn't named `main`, and
+  // `inblood` on any entry.
   const libc = 'extern service C { fn getpid() -> i32 = "getpid" }\n'
   for (const [more, needs] of [['', 'std.os.Libc'], ['', 'std.sys.Fs, std.sys.Process'], [libc, 'C']]) {
-    await wrong(main(`namespace main\n${more}pub fn main.run() -> str needs { ${needs} } { "" }\n`), "can't have `needs`")
+    await wrong(main(`namespace main\n${more}pub fn main.run() -> str needs { ${needs} } { "" }\n`), '`needs`')
   }
 })
 

@@ -59,9 +59,7 @@ pub fn inblood_answer(handle: u64, answer: [u8]) {
 
 priv fn copy(from: [u8], at: u64, mut out: [u8]) -> u32 {
     if at >= from.len() { return 0 }
-    let n = std.num.min(out.len(), from.len() - at)
-    for i in 0..n { out[i] = from[at + i] }
-    n.to_u32()
+    std.slice.copy_bytes(mut out, from[at..from.len()]).to_u32()
 }
 
 @export("inblood_read")
