@@ -5,8 +5,8 @@ Lock {
       url: "https://github.com/jamesward/bloodstain"
       version: "0.1.0"
       ref: "refs/heads/main"
-      commit: "2c1e6992cf8c0e7a9e6df9453244af91622d41d2"
-      hash: "blake3:28aea17396e29b85262e4e3a5dabf8d5f643937ca7aae0b36f50c91c7f8030ce"
+      commit: "1d1f6a79ee83fa0a6aec614a8ebc2fd6cb24a6ff"
+      hash: "blake3:dd4dcb4435e391a545493fe03966ac1b663d14189005d7a9e90e7ae7dca7a7ed"
       deps: ["html", "syntax", "whatwg"]
     }
     LockedDep {
@@ -32,8 +32,8 @@ Lock {
       url: "https://github.com/jamesward/blood-html"
       version: "0.1.0"
       ref: "refs/heads/main"
-      commit: "bb0b97424a7021e20cb26c2dd31b68c8c542d18e"
-      hash: "blake3:104a6e5d58aa47d9be7f3ea29f3a85ce86dc9354f4aedc826bf1b48e0eccbd8d"
+      commit: "868142593ad3defa42cb4c9a5f141771869c5e03"
+      hash: "blake3:99c389d285962f5382a9d19871c2b19fb074390f4b133d41a8e73534fa2834bf"
       deps: ["html"]
     }
   ]
