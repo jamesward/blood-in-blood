@@ -3,8 +3,22 @@ namespace inblood;
 
 /// One package of the program: a file of source, and the packages that it may use. `host` is
 /// there for those that name it, to ask the host with `host.ask`. No package has a capability, so
-/// none reaches files, the network, C or raw memory.
-pub struct Package { name: str, source: str, deps: Vec<str> = [] }
+/// none reaches files, the network, C or raw memory. Its tests have the `test_caps` that the host
+/// gives them, and no others.
+pub struct Package { name: str, source: str, deps: Vec<str> = [], test_caps: Vec<TestCap> = [] }
+
+/// A capability that a host may give a package's tests, as `test_caps` in a `package.blood`. It only
+/// lets the checker accept what needs it: the interpreter has nothing of the machine behind it.
+@derive(Copy, Eq)
+pub enum TestCap {
+    /// So that a layer of the program may need `std.sys.Clock`, which `std.tasks.SimClock` answers.
+    /// `std.sys.Clock.Live` reads the machine's clock with a C call, which stops the interpreter.
+    Clock
+}
+
+priv fn TestCap.bit(cap: TestCap) -> u32 { match cap { .Clock => blood.Cap.Clock.bit() } }
+
+priv fn TestCap.named(name: str) -> Option<TestCap> { if name == "Clock" { .Some(.Clock) } else { .None } }
 
 /// What a program is checked and run for.
 @derive(Copy)
@@ -48,10 +62,12 @@ pub struct Checked {
 /// What `module` is entered for.
 priv enum Work { Entry, Tests { cases: Vec<Case>, gaps: Vec<(u32, str)> } }
 
-priv fn user_package(name: str, deps: Vec<str>) -> blood.PkgMeta {
+priv fn user_package(name: str, deps: Vec<str>, test_caps: Vec<TestCap>) -> blood.PkgMeta {
+    let bits: u32 = 0u32
+    for cap in test_caps { bits |= cap.bit() }
     blood.PkgMeta {
         id: blood.PackageId.of_root(name), trust: .User, allow_ffi: false, is_root: true,
-        is_external: false, caps: 0u32, test_caps: 0u32, root: name.clone(), entry: "", name: name.clone(), deps: deps.clone(),
+        is_external: false, caps: 0u32, test_caps: bits, root: name.clone(), entry: "", name: name.clone(), deps: deps.clone(),
     }
 }
 
@@ -61,7 +77,8 @@ priv fn source_unit(name: str, source: str) -> blood.ingest.DeltaOp {
 
 /// The packages of a program, each as its name and those that it may use, with spaces between, and then
 /// its source, packed as `pack` does. The entry is `main.run` in `main`. `/shown` among those it may use
-/// puts the package in `shown`, and `/tests` makes the goal the program's tests.
+/// puts the package in `shown`, `/tests` makes the goal the program's tests, and `/test_cap:Clock` gives its
+/// tests `TestCap.Clock`.
 pub fn Program.unpacked(packed: [u8]) -> Program fails { Broken } {
     let packages: Vec<Package> = []
     let shown: Vec<str> = []
@@ -69,14 +86,21 @@ pub fn Program.unpacked(packed: [u8]) -> Program fails { Broken } {
     for (head, source) in unpack(packed)? {
         let words = head.split(" ")
         let deps: Vec<str> = []
-        for i in 1..words.len() { if words[i] == SHOWN { shown.push(words[0].clone()) } else if words[i] == TESTS { goal = .Tests } else { deps.push(words[i].clone()) } }
-        packages.push(Package { name: words[0].clone(), source: std.text.from_utf8_lossy(source), deps })
+        let test_caps: Vec<TestCap> = []
+        for i in 1..words.len() {
+            if words[i] == SHOWN { shown.push(words[0].clone()) }
+            else if words[i] == TESTS { goal = .Tests }
+            else if words[i].starts_with(TEST_CAP) { test_caps.push(TestCap.named(words[i][TEST_CAP.len()..words[i].len()]) ?? fail Broken { at: "test_caps" }) }
+            else { deps.push(words[i].clone()) }
+        }
+        packages.push(Package { name: words[0].clone(), source: std.text.from_utf8_lossy(source), deps, test_caps })
     }
     Program { packages, goal, shown }
 }
 
 priv const SHOWN: str = "/shown"
 priv const TESTS: str = "/tests"
+priv const TEST_CAP: str = "/test_cap:"
 
 /// Checks the program: names, types, capabilities. Runs none of it but its constants, which have a
 /// limit of their own.
@@ -114,8 +138,9 @@ pub fn check_next(lib: Library, base: Program) -> Checked needs { Next } fails {
             let _ = blood.query.dag_pool_width()
             ready = true
             let program = Next.next()?
-            // What the edit leaves as it was isn't looked at again, so it must be allowed all that it was.
-            if program.packages.any({ p => base.packages.any({ b => b.name == p.name && b.deps.any({ d => !p.deps.contains(d) }) }) }) { return first(program)?.checked }
+            // What the edit leaves as it was isn't looked at again, so it must be allowed all that it was, and
+            // checked with the same capabilities.
+            if program.packages.any({ p => base.packages.any({ b => b.name == p.name && (b.deps.any({ d => !p.deps.contains(d) }) || b.test_caps.any({ c => !p.test_caps.contains(c) }) || p.test_caps.any({ c => !b.test_caps.contains(c) })) }) }) { return first(program)?.checked }
             let owner = state.kept.take_session(STORE) ?? fail Broken { at: "session" }
             round(mut state.kept, move owner, program, state.mounted, .None)?
         } catch {
@@ -159,12 +184,12 @@ priv fn first(program: Program) -> First needs { std.sys.Fs, std.sys.Process } f
 priv fn round(mut state: blood.query.ResidentState, move owner: blood.store_v2.Session, program: Program, mounted: Mounted, move prefix: Option<blood.store_v2.StdGenesis>) -> Checked needs { std.sys.Fs, std.sys.Process } fails { Wrong, std.sys.IoError, blood.store_v2.DiskFault, blood.query.QueryFault, Broken, blood.eval.Gap } {
     sized(program)?
     let std_meta = std_meta_of()
-    let pkgs: Vec<blood.PkgMeta> = [std_meta, user_package("host", [])]
+    let pkgs: Vec<blood.PkgMeta> = [std_meta, user_package("host", [], [])]
     let names: Map<blood.PackageId, str> = Map.new()
     let ops: Vec<blood.ingest.DeltaOp> = [source_unit("host", HOST)]
     for p in program.packages {
         if p.name == "" || p.name == "std" || p.name == "host" || pkgs.any({ m => m.name == p.name }) { fail Wrong { text: "A package can't be named `${p.name}`: the name is taken." } }
-        pkgs.push(user_package(p.name, p.deps))
+        pkgs.push(user_package(p.name, p.deps, p.test_caps))
         ops.push(source_unit(p.name, p.source))
     }
     for meta in pkgs { names.insert(meta.id, if meta.trust is .Std { "std" } else { meta.name.clone() }) }

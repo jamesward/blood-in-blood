@@ -73,6 +73,7 @@ export class Inblood {
   /**
    * Runs `main.run` of the package `main`, and returns its text. `packages` has for each name its
    * `source` and `deps`, and `shown: true` for one besides `main` whose source and values an error may show.
+   * `testCaps`, from `TEST_CAPS`, are the capabilities that its tests have, as `test_caps` in a `package.blood`.
    * `ask` answers a question of `host.ask` with a string, or a promise of one.
    */
   async run(packages, ask = nobody) { return this.#go(packages, ask, false) }
@@ -197,6 +198,8 @@ export class InbloodWorker {
 
   async #go(packages, ask, tests) {
     if (this.#running) throw new Error('an engine runs one program at a time')
+    // Here, so that the host's mistake is a `TypeError` as it is of `Inblood`, and not the worker's.
+    for (const { testCaps = [] } of Object.values(packages)) givable(testCaps)
     this.#running = true
     try {
       await this.ready
@@ -267,12 +270,19 @@ const spawn = async (url) => {
   return { send: (m) => w.postMessage(m), listen: (f) => { to = f }, end: () => { to = () => {}; w.terminate() }, hold: () => w.ref(), idle: () => w.unref() }
 }
 
+/** The capabilities that a host may give a package's tests with `testCaps`, as `inblood.TestCap` has them. */
+export const TEST_CAPS = Object.freeze(['Clock'])
+
+// The host's, not the program's: a mistake here isn't the program's author's.
+const givable = (testCaps) => { for (const c of testCaps) if (!TEST_CAPS.includes(c)) throw new TypeError(`inblood can give tests only ${TEST_CAPS.join(', ')}, not ${JSON.stringify(c)}`) }
+
 /** A program, as `inblood.Program.unpacked` takes it: to call `main.run`, or with `tests` to run its tests. */
 export const packed = (packages, most = MOST, tests = false) => {
-  const out = pack(Object.entries(packages).flatMap(([name, { source, deps = [], shown = false }]) => {
+  const out = pack(Object.entries(packages).flatMap(([name, { source, deps = [], shown = false, testCaps = [] }]) => {
     // A space would make a name into a name and a package that it may use, and a slash into `/shown` or `/tests`.
     for (const n of [name, ...deps]) if (!/^[^\s\/\\]+$/.test(n)) throw new Wrong(`A package can't be named ${JSON.stringify(n)}.`)
-    return [[name, ...deps, ...(shown ? ['/shown'] : []), ...(tests ? ['/tests'] : [])].join(' '), source]
+    givable(testCaps)
+    return [[name, ...deps, ...(shown ? ['/shown'] : []), ...(tests ? ['/tests'] : []), ...testCaps.map((c) => `/test_cap:${c}`)].join(' '), source]
   }))
   if (out.length > most) throw new Wrong(`The program is too big: it may have ${most} bytes.`)
   return out

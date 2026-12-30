@@ -78,7 +78,12 @@ const reports = await engine.test({ main: { source, deps: ['host'] } })
 - It runs the tests of `main`, and of the packages that you give `shown: true`.
 - A test that takes a `seed` runs with 0 to 7, and a `prop` with its `trials`, 100 unless it says. The first input that fails is reported as it is, where `blood test` looks for a smaller one.
 - `@skip` holds, and `@timeout` doesn't: the limits are the engine's. All tests share the limit on steps, so once one has used it up those after it are `skipped`, and their `text` says so.
-- Tests get no capabilities, as programs don't. `test_caps` can't be given, so a test can't use the files or the clock of the machine. `std.sys.MemFs` and `std.tasks.Tasks.Deterministic` need none.
+- Tests get no capabilities, as programs don't, so a test can't use the files or the clock of the machine. `std.sys.MemFs`, `std.tasks.SimClock` and `std.tasks.Tasks.Deterministic` need none.
+- A host may give a package's tests `Clock`, as `test_caps: [.Clock]` in a `package.blood` does, with `testCaps`. Then a layer of the program may need `std.sys.Clock`, and a test that provides `std.tasks.SimClock` passes as in `blood test`. It's off unless you give it, and it's the only one: the interpreter has no clock, so a test that provides `std.sys.Clock.Live` doesn't pass. The program's `main.run` still gets nothing.
+
+```js
+const reports = await engine.test({ main: { source, deps: ['host'], testCaps: ['Clock'] } })
+```
 
 A program can use Blood's package `verify`, which checks models and properties. `work/verify.blood` has it as one file, so give it as a package, `shown` so that a failure says what `verify` found. It takes some 350 kB and fewer than 70,000 tokens of the program's limits:
 
@@ -226,7 +231,7 @@ An error shows source lines and values only of the entry's package, `main`, and 
 
 These hold for every way of running it:
 
-- **Capabilities:** Blood's checker refuses a package that uses what it wasn't given, and a program's packages are given nothing. It refuses `needs` only on an entry that isn't named `main`, and nobody provides them anyway, so `inblood` refuses an entry with any `needs`, parameters or type parameters.
+- **Capabilities:** Blood's checker refuses a package that uses what it wasn't given, and a program's packages are given nothing but the `Clock` that a host may give their tests, which the interpreter has nothing behind. It refuses `needs` only on an entry that isn't named `main`, and nobody provides them anyway, so `inblood` refuses an entry with any `needs`, parameters or type parameters.
 - **Packages:** every name that the compiler bound is checked against `deps`. `inblood` does this itself, as Blood 0.0.26 checks the names in a function's body but not those in a type or a signature.
 - **The interpreter:** it runs the program's code as data. No machine code is made from it.
 - **Sizes:** a program's source may have 1 MB and 100,000 tokens unless you allow more, from JavaScript up to 64 MB, and its result and each question 64 MB.

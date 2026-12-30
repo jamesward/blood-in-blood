@@ -36,7 +36,7 @@ Follow the `zen-of-projects` Skill (its "Blood Projects" section); this file rec
 
 ## Rules
 
-- A program's packages get no capabilities, and `inblood.wasm` no imports. A package reaches only what's in its `deps`, which the compiler doesn't check and `only_deps` does. Tests in `js/inblood.test.mjs` hold all three.
+- A program's packages get no capabilities, and `inblood.wasm` no imports. The one exception is `TestCap`, the `test_caps` that a host opts into for a package's tests: each only lets the checker accept what needs it, and is in `TestCap` only if the interpreter has nothing of the machine behind it (`Clock`: `std.sys.Clock.Live` reads the clock with a C call, and the interpreter makes none). A package reaches only what's in its `deps`, which the compiler doesn't check and `only_deps` does. Tests in `js/inblood.test.mjs` hold all three.
 - `check_next` has to refuse all that `check` does. What an edit leaves as it was isn't checked again, so anything that a check depends on beside the source has to be compared with the base, as `deps` are.
 - Nothing is added to what `jail.c` allows without a reason beside it and a line in `jail/test.sh`.
 - A fault of the program is `Wrong`, with a message for its author. A fault of this library is `Broken`. Never swap them.

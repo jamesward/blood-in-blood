@@ -6,7 +6,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { Inblood, InbloodWorker, MOST, PROGRAM, RENEW, SECONDS, TOKENS, Wrong } from './inblood.mjs'
+import { Inblood, InbloodWorker, MOST, PROGRAM, RENEW, SECONDS, TEST_CAPS, TOKENS, Wrong } from './inblood.mjs'
 import { Native } from './native.mjs'
 
 const at = (path) => new URL('../' + path, import.meta.url)
@@ -316,6 +316,16 @@ test('an edit that only takes a package away is refused as a new program is', { 
   } finally { other.close() }
 })
 
+test('an edit that takes the clock from its tests is refused as a new program is', { skip: !native }, async () => {
+  const source = `${today}pub fn main.run() -> str { "" }\n`
+  const other = new Native(at('work/native').pathname, at('work/library.pack').pathname, clocked(source))
+  try {
+    assert.deepEqual(outcomes(await tested(clocked(source), undefined, other)), ['today, from a simulated clock: passed'])
+    assert.deepEqual(outcomes(await tested(main(source), undefined, other)), ['today, from a simulated clock: refused'])
+    assert.deepEqual(outcomes(await tested(clocked(source), undefined, other)), ['today, from a simulated clock: passed'])
+  } finally { other.close() }
+})
+
 test('a process has no more memory than the host gives it', { skip: !native }, async () => {
   // Less than the server itself has: the process can't even start the program.
   const small = new Native(at('work/native').pathname, at('work/library.pack').pathname, body('""'), { megabytes: 100 })
@@ -473,6 +483,45 @@ test('a test asks as a program does, and the tests before it run once', async ()
   const reports = await tested(main('namespace main\ntest "one" { assert host.ask("a") == "A" }\ntest "two" { assert host.ask("b") == "?"; assert host.ask("c") == "C" }\ntest "three" { assert host.ask("a") == "A" }\n'), async (q) => { asked.push(q); return q.toUpperCase() })
   assert.deepEqual(asked, ['a', 'b'])
   assert.deepEqual(outcomes(reports), ['one: passed', 'two: failed', 'three: passed'])
+})
+
+// A layer of the program's own that needs the clock, from issue 8. `blood test` passes it when `package.blood` has
+// `test_caps: [.Clock]`, and refuses it without.
+const today = `namespace main
+service Today { fn weekday() -> u64 }
+layer Today.Live: Today
+    needs { std.sys.Clock } {
+    fn weekday() -> u64 {
+        let day = std.time.wall_ns() / 86_400_000_000_000
+        ((day + 3) % 7).to_u64()
+    }
+}
+test "today, from a simulated clock" {
+    provide { std.tasks.SimClock, Today.Live } {
+        assert Today.weekday() < 7
+    }
+}
+`
+const clocked = (source, deps = ['host']) => ({ main: { source, deps, testCaps: ['Clock'] } })
+
+test('a host may give tests the clock, and nothing else', async () => {
+  assert.deepEqual(TEST_CAPS, ['Clock'])
+  assert.deepEqual(await one(main(today), 'service_wiring', '.Clock'), ['today, from a simulated clock: refused'])
+  assert.deepEqual(outcomes(await tested(clocked(today))), ['today, from a simulated clock: passed'])
+  for (const cap of ['Fs', 'Net', 'Process', 'Ffi', 'Unsafe', 'clock', 'Clock /tests'])
+    await assert.rejects(engine().test({ main: { source: today, deps: ['host'], testCaps: [cap] } }), (e) => e instanceof TypeError && !(e instanceof Wrong))
+})
+
+test('the clock that a host gives tests reaches nothing of the machine', async () => {
+  // `std.sys.Clock.Live` reads the machine's clock with a C call, and the interpreter makes none.
+  const live = Object.values(await tested(clocked('namespace main\ntest "now" { provide { std.sys.Clock.Live } { assert std.time.wall_ns() > 0 } }\n')))
+  assert.deepEqual(live.map((r) => r.outcome), ['failed'])
+  assert(live[0].text.includes("does what the interpreter can't") && live[0].text.includes('ccall'), live[0].text)
+  // Nor anything else of it.
+  await one(clocked('namespace main\ntest "x" { provide { std.sys.Host } { assert std.sys.Fs.read_text("/etc/passwd")? != "" } }\n'), 'service_wiring')
+  await one(clocked('namespace main\ntest "x" { provide { std.Unsafe } { } }\n'), 'service_wiring')
+  // It's for tests: the program still has nothing.
+  await wrong(clocked(`${today}pub fn main.run() -> str { provide { std.tasks.SimClock, Today.Live } { "${'${Today.weekday()}'}" } }\n`), 'service_wiring', '.Clock')
 })
 
 test('a test reaches nothing of the machine', async () => {
