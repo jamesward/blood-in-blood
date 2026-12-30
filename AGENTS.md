@@ -10,6 +10,8 @@ Follow the `zen-of-projects` Skill (its "Blood Projects" section); this file rec
 ./build.sh && node --test js/inblood.test.mjs
 ```
 
+The root and the compiler's workspace have no pin, so `blood` there is the machine's default, which in a cloud session can be an older release: set `BLOOD_TOOLCHAIN` to the version that `build.sh` pins (and `BLOOD_TOOLCHAIN_AUTO=1`, or install it first), as CI's `setup-blood` does.
+
 `ENGINE=worker node --test js/inblood.test.mjs` runs the same tests of `InbloodWorker`. `MEMORY` sets the most MB of the module's memory (2048).
 
 `NATIVE=1 ./build.sh` also builds `work/native`, for Linux: test it with `ENGINE=native node --test js/inblood.test.mjs`, and the jail with `jail/test.sh`. `NO_WASM=1 ./build.sh` leaves out the WebAssembly module. To only check: copy the packages into `work/blood/apps/`, and run `blood check inblood wasm demo jail native` in `work/blood`.
@@ -31,8 +33,8 @@ Follow the `zen-of-projects` Skill (its "Blood Projects" section); this file rec
 ## Exceptions
 
 - There's no `workspace.blood` and no `package.lock`: the packages are built inside the compiler's workspace, since it's no package that others can depend on. `build.sh` pins the version.
-- `only_deps` stays: Blood 0.0.27, as 0.0.26, refuses a function body's use of a package that isn't in `deps` (`undeclared_dep`), but not a type's or a signature's. The tests `a package reaches only what it names: a type` and `: a signature` fail without it.
-- `check_next` reuses the compiler's session between the base and the edit, but not its cache: Blood 0.0.26 removed `QuerySession.check_resident` with `blood daemon`, and 0.0.27 has nothing in its place.
+- `only_deps` stays: Blood 0.0.28, as 0.0.26 and 0.0.27, refuses a function body's use of a package that isn't in `deps` (`undeclared_dep`), but not a type's or a signature's. The tests `a package reaches only what it names: a type` and `: a signature` fail without it.
+- `check_next` reuses the compiler's session between the base and the edit, but not its cache: Blood 0.0.26 removed `QuerySession.check_resident` with `blood daemon`, and neither 0.0.27 nor 0.0.28 has anything in its place.
 
 ## Rules
 
