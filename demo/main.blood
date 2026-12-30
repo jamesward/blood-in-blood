@@ -6,7 +6,7 @@ namespace demo;
 pub fn main() -> u8 {
     provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemStdio } {
         try { go(std.os.args())?; 0u8 } catch {
-            inblood.Wrong { text } => { std.sys.Stdio.eprintln(text); 10u8 }
+            inblood.Wrong { text, .. } => { std.sys.Stdio.eprintln(text); 10u8 }
             inblood.Broken { at } => { std.sys.Stdio.eprintln("inblood is broken: $at"); 1u8 }
             _ => { std.sys.Stdio.eprintln("can't read or write a file"); 1u8 }
         }
@@ -41,6 +41,7 @@ fn go(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { inblood.Wrong,
             .Done(text) => { std.sys.Stdio.write_out("$text\n")?; return }
             .Tested(reports) => return told(reports)?
             .Asks(question) => { std.sys.Stdio.write_out("? $question\n")?; run.answer(lines.next_line()? ?? "") }
+            .Calls(call) => { std.sys.Stdio.write_out("? ${call.op} ${call.args}\n")?; run.answer(lines.next_line()? ?? "") }
         }
     }
 }

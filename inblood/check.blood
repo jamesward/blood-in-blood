@@ -5,7 +5,36 @@ namespace inblood;
 /// there for those that name it, to ask the host with `host.ask`. No package has a capability, so
 /// none reaches files, the network, C or raw memory. Its tests have the `test_caps` that the host
 /// gives them, and no others.
-pub struct Package { name: str, source: str, deps: Vec<str> = [], test_caps: Vec<TestCap> = [] }
+///
+/// `provides` are layers of this package that the host provides to the program: `entry` runs inside
+/// `provide { .. }` of all of them, so it may have `needs` of their services. Their source is the host's,
+/// and only a package with layers that the host provides may call `host.call`.
+///
+/// `source` is the file `NAME.blood`, and `files` are the package's others.
+pub struct Package { name: str, source: str, deps: Vec<str> = [], test_caps: Vec<TestCap> = [], provides: Vec<str> = [], files: Vec<SourceFile> = [] }
+
+/// A file of a package besides its first, at `path` in it, as `ui/view.blood`: names of letters, digits, `_` and
+/// `-`, with `/` between, and the last ending with `.blood`. An error names the file and its line.
+pub struct SourceFile { path: str, source: str }
+
+/// Each file of the package, as the path that errors name and its source.
+fn Package.all_files(p: Package) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = [("${p.name}/${p.name}.blood", p.source.clone())]
+    for f in p.files { out.push(("${p.name}/${f.path}", f.source.clone())) }
+    out
+}
+
+/// Refuses a file that its package can't have.
+priv fn Package.filed(p: Package) fails { Wrong } {
+    let seen: Vec<str> = ["${p.name}.blood"]
+    for f in p.files {
+        let good = f.path.ends_with(".blood") && !seen.contains(f.path) && f.path.split("/").all({ part =>
+            part != "" && part != "." && part != ".." && std.bytes.of_str(part).all({ b => (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '-' || b == '.' })
+        })
+        if !good { fail wrong("file", "The package `${p.name}` can't have a file named `${f.path}`.") }
+        seen.push(f.path.clone())
+    }
+}
 
 /// A capability that a host may give a package's tests, as `test_caps` in a `package.blood`. It only
 /// lets the checker accept what needs it: the interpreter has nothing of the machine behind it.
@@ -42,13 +71,19 @@ pub struct Program {
     /// its own: it takes about 25 times the source's size in memory, and many more for a long list.
     bytes: u64 = 1_048_576
     tokens: u64 = 100_000
+    /// How far it may run, for a host that takes it packed: `Checked.started` starts it with these.
+    limits: Limits = Limits {}
 }
 
-/// What the program did wrong, for its author.
-pub struct Wrong { text: str }
+/// What the program did wrong, for its author: as text, and as data in `diagnostics`, which `Wrong.data` has
+/// at least one of.
+pub struct Wrong { text: str, diagnostics: Vec<Diagnostic> = [] }
 
 /// A program that may run.
 pub struct Checked {
+    /// Those of the program.
+    priv limits: Limits
+    /// Each file of the program: its path, as errors name it, and its source.
     priv sources: Vec<(str, str)>
     /// None when every test is refused.
     priv module: Option<compiler.BirModule>
@@ -71,36 +106,62 @@ priv fn user_package(name: str, deps: Vec<str>, test_caps: Vec<TestCap>) -> bloo
     }
 }
 
-priv fn source_unit(name: str, source: str) -> blood.ingest.DeltaOp {
-    .Upsert { unit: blood.ingest.SourceUnit { path: "$name/$name.blood", batch: name.clone(), text: source.clone() } }
+priv fn source_unit(name: str, source: str) -> blood.ingest.DeltaOp { file_unit(name, "$name/$name.blood", source) }
+
+priv fn file_unit(name: str, path: str, source: str) -> blood.ingest.DeltaOp {
+    .Upsert { unit: blood.ingest.SourceUnit { path: path.clone(), batch: name.clone(), text: source.clone() } }
 }
 
 /// The packages of a program, each as its name and those that it may use, with spaces between, and then
 /// its source, packed as `pack` does. The entry is `main.run` in `main`. `/shown` among those it may use
-/// puts the package in `shown`, `/tests` makes the goal the program's tests, and `/test_cap:Clock` gives its
-/// tests `TestCap.Clock`.
+/// puts the package in `shown`, `/tests` makes the goal the program's tests, `/test_cap:Clock` gives its
+/// tests `TestCap.Clock`, and `/provide:LAYER` puts `LAYER` in its `provides`. One with `/file:PATH` beside its name
+/// is another file of the package before it of that name. `/steps:N`, `/pieces:N`, `/heap:N` and `/questions:N` beside
+/// any name set those of its `limits`.
 pub fn Program.unpacked(packed: [u8]) -> Program fails { Broken } {
     let packages: Vec<Package> = []
     let shown: Vec<str> = []
     let goal = Goal.Entry
+    let limits = Limits {}
     for (head, source) in unpack(packed)? {
         let words = head.split(" ")
+        if words.len() == 2 && words[1].starts_with(FILE) {
+            let at = packages.len()
+            if at == 0 || packages[at - 1].name != words[0] { fail Broken { at: "file" } }
+            packages[at - 1].files.push(SourceFile { path: words[1][FILE.len()..words[1].len()].clone(), source: std.text.from_utf8_lossy(source) })
+            continue
+        }
         let deps: Vec<str> = []
         let test_caps: Vec<TestCap> = []
+        let provides: Vec<str> = []
         for i in 1..words.len() {
             if words[i] == SHOWN { shown.push(words[0].clone()) }
             else if words[i] == TESTS { goal = .Tests }
             else if words[i].starts_with(TEST_CAP) { test_caps.push(TestCap.named(words[i][TEST_CAP.len()..words[i].len()]) ?? fail Broken { at: "test_caps" }) }
+            else if words[i].starts_with(PROVIDE) { provides.push(words[i][PROVIDE.len()..words[i].len()].clone()) }
+            else if limited(mut limits, words[i])? { () }
             else { deps.push(words[i].clone()) }
         }
-        packages.push(Package { name: words[0].clone(), source: std.text.from_utf8_lossy(source), deps, test_caps })
+        packages.push(Package { name: words[0].clone(), source: std.text.from_utf8_lossy(source), deps, test_caps, provides })
     }
-    Program { packages, goal, shown }
+    Program { packages, goal, shown, limits }
+}
+
+/// Sets one of `limits` when `word` is one, as `/steps:1000`.
+priv fn limited(mut limits: Limits, word: str) -> bool fails { Broken } {
+    let parts = word.split(":")
+    if parts.len() != 2 { return false }
+    if !(parts[0] == "/steps" || parts[0] == "/pieces" || parts[0] == "/heap" || parts[0] == "/questions") { return false }
+    let n = std.num.parse_u64(parts[1]) ?? fail Broken { at: "limit: $word" }
+    if parts[0] == "/steps" { limits.steps = n } else if parts[0] == "/pieces" { limits.pieces = n } else if parts[0] == "/heap" { limits.bytes = n } else { limits.questions = n }
+    true
 }
 
 priv const SHOWN: str = "/shown"
 priv const TESTS: str = "/tests"
 priv const TEST_CAP: str = "/test_cap:"
+priv const PROVIDE: str = "/provide:"
+priv const FILE: str = "/file:"
 
 /// Checks the program: names, types, capabilities. Runs none of it but its constants, which have a
 /// limit of their own.
@@ -110,7 +171,7 @@ pub fn check(lib: Library, program: Program) -> Checked fails { Wrong, Broken } 
             mount(lib)?
             first(program)?.checked
         } catch {
-            Wrong { text } => fail Wrong { text }
+            Wrong { text, diagnostics } => fail Wrong { text, diagnostics }
             Broken { at } => fail Broken { at }
             blood.eval.Gap { what } => fail Broken { at: what }
             _ => fail Broken { at: "check" }
@@ -140,12 +201,12 @@ pub fn check_next(lib: Library, base: Program) -> Checked needs { Next } fails {
             let program = Next.next()?
             // What the edit leaves as it was isn't looked at again, so it must be allowed all that it was, and
             // checked with the same capabilities.
-            if program.packages.any({ p => base.packages.any({ b => b.name == p.name && (b.deps.any({ d => !p.deps.contains(d) }) || b.test_caps.any({ c => !p.test_caps.contains(c) }) || p.test_caps.any({ c => !b.test_caps.contains(c) })) }) }) { return first(program)?.checked }
+            if program.packages.any({ p => base.packages.any({ b => b.name == p.name && (b.deps.any({ d => !p.deps.contains(d) }) || b.test_caps.any({ c => !p.test_caps.contains(c) }) || p.test_caps.any({ c => !b.test_caps.contains(c) }) || b.provides != p.provides) }) }) { return first(program)?.checked }
             let owner = state.kept.take_session(STORE) ?? fail Broken { at: "session" }
             round(mut state.kept, move owner, program, state.mounted, .None)?
         } catch {
-            Wrong { text } if !ready => fail Broken { at: "base: $text" }
-            Wrong { text } => fail Wrong { text }
+            Wrong { text, .. } if !ready => fail Broken { at: "base: $text" }
+            Wrong { text, diagnostics } => fail Wrong { text, diagnostics }
             Broken { at } => fail Broken { at }
             blood.eval.Gap { what } => fail Broken { at: what }
             _ => fail Broken { at: "check" }
@@ -183,14 +244,17 @@ priv fn first(program: Program) -> First needs { std.sys.Fs, std.sys.Process } f
 /// Checks what the store doesn't have yet. `prefix` is the library, for a store that's empty.
 priv fn round(mut state: blood.query.ResidentState, move owner: blood.store_v2.Session, program: Program, mounted: Mounted, move prefix: Option<blood.store_v2.StdGenesis>) -> Checked needs { std.sys.Fs, std.sys.Process } fails { Wrong, std.sys.IoError, blood.store_v2.DiskFault, blood.query.QueryFault, Broken, blood.eval.Gap } {
     sized(program)?
+    if program.packages.any({ p => p.name == ROOT }) { fail wrong("name", "A package can't be named `$ROOT`: the name is taken.") }
+    let (program, root) = rooted(program)?
     let std_meta = std_meta_of()
     let pkgs: Vec<blood.PkgMeta> = [std_meta, user_package("host", [], [])]
     let names: Map<blood.PackageId, str> = Map.new()
     let ops: Vec<blood.ingest.DeltaOp> = [source_unit("host", HOST)]
     for p in program.packages {
-        if p.name == "" || p.name == "std" || p.name == "host" || pkgs.any({ m => m.name == p.name }) { fail Wrong { text: "A package can't be named `${p.name}`: the name is taken." } }
+        if p.name == "" || p.name == "std" || p.name == "host" || pkgs.any({ m => m.name == p.name }) { fail wrong("name", "A package can't be named `${p.name}`: the name is taken.") }
         pkgs.push(user_package(p.name, p.deps, p.test_caps))
-        ops.push(source_unit(p.name, p.source))
+        p.filed()?
+        for (path, source) in p.all_files() { ops.push(file_unit(p.name, path, source)) }
     }
     for meta in pkgs { names.insert(meta.id, if meta.trust is .Std { "std" } else { meta.name.clone() }) }
     let delta = blood.ingest.IngestDelta { pkgs: pkgs.clone(), ops }
@@ -200,8 +264,17 @@ priv fn round(mut state: blood.query.ResidentState, move owner: blood.store_v2.S
     let edits = try {
         blood.drive.import_query_batch(mut owner, blood.drive.QueryStd {}, delta, .WhenClean, [], 1, names, mut registry, mut sites, mut index, .Some(mounted.names.clone()))?
     } catch {
-        blood.drive.ImportFault.Rejected(all) => fail Wrong { text: blood.drive.qv2_import_text(.Rejected(all), delta, .Compact) }
-        blood.drive.ImportFault.Duplicate(name) => fail Wrong { text: blood.drive.qv2_import_text(.Duplicate(name), delta, .Compact) }
+        blood.drive.ImportFault.Rejected(all) => {
+            let refused = load_refusal(all, delta)
+            let text = refused.text.clone()
+            // What's wrong in `ROOT` is a name of the host's, but for the entry, which is the program's to define: a
+            // program that doesn't compile can leave it unbound, and then what's wrong with it is said too.
+            if root && text.contains("($ROOT/$ROOT.blood)") && !text.contains("unbound_name: ${program.entry} ") {
+                fail Broken { at: "provides: $text" }
+            }
+            fail refused
+        }
+        blood.drive.ImportFault.Duplicate(name) => fail wrong("name", blood.drive.qv2_import_text(.Duplicate(name), delta, .Compact))
         blood.drive.ImportFault.Query(qf) => fail qf
         blood.drive.ImportFault.Malformed(_) => fail blood.query.QueryFault.Invalid
     }
@@ -218,27 +291,39 @@ priv fn round(mut state: blood.query.ResidentState, move owner: blood.store_v2.S
     let catalog = owner.admit_catalog()?
     let known = Map.new<str, blood_core.DefName>()
     let found: Option<blood_core.DefId> = .None
+    let root_found: Option<blood_core.DefId> = .None
     for entry in catalog {
         let full = blood.ingest.vis_label(blood.declared_join(entry.name.ns, entry.name.label))
         // By package too: another may have a namespace of the same name.
         if entry.name.pkg == program.entry_package && full == program.entry { found = .Some(entry.id) }
+        if entry.name.pkg == ROOT && full == ROOT_ENTRY { root_found = .Some(entry.id) }
         if entry.name.pkg != "std" { known.insert("${entry.name.pkg}:$full", entry.name.clone()) }
+    }
+    // A layer that the host names and the package doesn't have would be the program's to define.
+    for p in program.packages {
+        for layer in p.provides {
+            if !catalog.any({ e => e.name.pkg == p.name && blood.ingest.vis_label(blood.declared_join(e.name.ns, e.name.label)) == layer }) { fail Broken { at: "provides: there's no `$layer` in the package `${p.name}`" } }
+        }
     }
     let tests: Vec<Declared> = match program.goal { .Entry => [], .Tests => declared(program, registry, sites, catalog, mut owner)? }
     let target = blood.drive.qv2_runtime(mut owner, registry, blood.query.CloseTarget { triple: blood.drive_core.host_target_triple(), runtime: mounted.runtime.clone() })
     let asked = Asked { pkgs, names, target: blood_core.packed(target) }
     let shown = program.shown.clone()
     shown.push(program.entry_package.clone())
-    let sources = [(p.name.clone(), p.source.clone()) for p in program.packages]
+    let sources: Vec<(str, str)> = []
+    for p in program.packages { for f in p.all_files() { sources.push(f.clone()) } }
     if program.goal is .Entry {
-        let prod = blood.query.member_product(found ?? fail Wrong { text: "There's no `${program.entry}` in the package `${program.entry_package}`." }, .Link)
+        let target = found ?? fail wrong("entry", "There's no `${program.entry}` in the package `${program.entry_package}`.")
+        let linked_entry = if root { root_found ?? fail Broken { at: "root" } } else { target }
+        let prod = blood.query.member_product(linked_entry, .Link)
         let cs = blood.query.QuerySession.check(move owner, asked.of([prod], .None))?
-        if !cs.is_clean() { fail Wrong { text: rejected(mut cs, sites)? } }
+        if !cs.is_clean() { fail refusal(mut cs, sites)? }
         let closed = cs.closed(prod)?
         entry_shape(program, closed)?
         let module = link_test_main(closed)?
+        only_calls(program, module)?
         cs.into_resident(mut state)
-        return Checked { sources, module: .Some(module), sites, names: known, shown, work: .Entry }
+        return Checked { limits: program.limits, sources, module: .Some(module), sites, names: known, shown, work: .Entry }
     }
     // As `blood test` does, a test that doesn't compile is refused, and the others run.
     let cs = blood.query.QuerySession.check(owner.clone(), asked.cohort([id for t in tests if t.todo is .Run(id)]))?
@@ -251,20 +336,21 @@ priv fn round(mut state: blood.query.ResidentState, move owner: blood.store_v2.S
             if tests[i].todo is .Run(id) && refused.get_cloned(id) is .Some(why) { tests[i].todo = .Refuse(why) }
         }
         if !tests.any({ t => t.todo is .Run(_) }) {
-            return Checked { sources, module: .None, sites, names: known, shown, work: .Tests { cases: unlinked(tests)?, gaps: [] } }
+            return Checked { limits: program.limits, sources, module: .None, sites, names: known, shown, work: .Tests { cases: unlinked(tests)?, gaps: [] } }
         }
         cs = blood.query.QuerySession.check(owner.clone(), asked.cohort([id for t in tests if t.todo is .Run(id)]))?
         // Each test compiles by itself, and not with the others.
-        if !cs.is_clean() { fail Wrong { text: rejected(mut cs, sites)? } }
+        if !cs.is_clean() { fail refusal(mut cs, sites)? }
     }
     let roster = blood.query.test_cohort_roster([id for t in tests if t.todo is .Run(id)])
     let prod = blood.query.test_cohort_product(roster.1)
     let batch = cs.selected_test_batch(prod, roster.0)?
     let closed = cs.closed_test_batch(batch)?
     let linked = blood.runner.vm_test_module(closed)?
+    only_calls(program, linked.module)?
     let work = Work.Tests { cases: cases_of(tests, closed)?, gaps: linked.gaps }
     cs.into_resident(mut state)
-    Checked { sources, module: .Some(linked.module), sites, names: known, shown, work }
+    Checked { limits: program.limits, sources, module: .Some(linked.module), sites, names: known, shown, work }
 }
 
 /// What every check of a program asks of the compiler but its roots.
@@ -354,14 +440,16 @@ priv fn sift(owner: blood.store_v2.Session, asked: Asked, sites: blood.drive.Imp
 /// Refuses a program that's more than `bytes` and `tokens` allow, before the checker reads it.
 priv fn sized(program: Program) fails { Wrong } {
     let bytes: u64 = 0
-    for p in program.packages { bytes += p.source.len() }
-    if bytes > program.bytes { fail Wrong { text: "The program is too big: it may have ${program.bytes} bytes." } }
+    for p in program.packages { for (_, source) in p.all_files() { bytes += source.len() } }
+    if bytes > program.bytes { fail wrong("too_big", "The program is too big: it may have ${program.bytes} bytes.") }
     let tokens: u64 = 0
     for p in program.packages {
         // What the lexer refuses, the checker says better, and it reads no further.
-        let lexed = blood.parse_lex_for_parse(p.source) ?? continue
-        for t in lexed { tokens += if t.kind is .Quoted && t.text.contains("$") { words(t.text) } else { 1 } }
-        if tokens > program.tokens { fail Wrong { text: "The program is too big: it may have ${program.tokens} tokens." } }
+        for (_, source) in p.all_files() {
+            let lexed = blood.parse_lex_for_parse(source) ?? continue
+            for t in lexed { tokens += if t.kind is .Quoted && t.text.contains("$") { words(t.text) } else { 1 } }
+            if tokens > program.tokens { fail wrong("too_big", "The program is too big: it may have ${program.tokens} tokens.") }
+        }
     }
 }
 
@@ -379,16 +467,56 @@ priv fn words(text: str) -> u64 {
 
 /// Refuses an entry that isn't a plain function: the linker refuses some of these as if it were at fault.
 /// One with `needs` would have services that nobody provides, which the checker allows, so only the
-/// interpreter would stop it from using them.
+/// interpreter would stop it from using them. When the host provides layers, what's linked is `ROOT_ENTRY`,
+/// which calls the entry with nothing inside a `provide` of them: the checker has refused an entry of
+/// another shape, or with `needs` that they don't answer.
 priv fn entry_shape(program: Program, prog: blood.query.ClosedBundle) fails { Wrong, Broken } {
     let blood.query.BundleEntry.Main { entry_unit, .. } = prog.entry else { fail Broken { at: "entry" } }
     if entry_unit >= prog.units.len() { fail Broken { at: "entry" } }
     let row = (prog.def_rows.get_cloned(prog.units[entry_unit].unit.id) ?? fail Broken { at: "entry" }).to_u64()
     if row >= prog.sigs.sig_count() { fail Broken { at: "entry" } }
     let sig = prog.sigs.sig_view(row)
-    let blood.SigNode.Fn { params, needs } = sig.node else { fail Wrong { text: "`${program.entry}` must be a function." } }
-    if sig.generics.len() > 0 || params.len() > 0 { fail Wrong { text: "`${program.entry}` must take nothing: no parameters and no type parameters." } }
-    if needs.len() > 0 { fail Wrong { text: "`${program.entry}` can't have `needs`: a program is given no services." } }
+    let blood.SigNode.Fn { params, needs } = sig.node else { fail wrong("entry", "`${program.entry}` must be a function.") }
+    if sig.generics.len() > 0 || params.len() > 0 { fail wrong("entry", "`${program.entry}` must take nothing: no parameters and no type parameters.") }
+    if needs.len() > 0 { fail wrong("entry", "`${program.entry}` can't have `needs`: a program is given no services.") }
+}
+
+/// The package that runs the entry inside a `provide` of the layers that the host provides, and its entry.
+priv const ROOT: str = "inblood"
+priv const ROOT_ENTRY: str = "inblood.entry"
+
+/// The program with `ROOT` when the host provides layers to it, and whether it has it. Only an entry has it:
+/// a test provides what it needs.
+priv fn rooted(program: Program) -> (Program, bool) fails { Broken } {
+    let layers: Vec<str> = []
+    let deps: Vec<str> = [program.entry_package.clone()]
+    for p in program.packages {
+        for layer in p.provides {
+            if !dotted(layer) { fail Broken { at: "provides: `$layer` isn't the name of a layer" } }
+            layers.push(layer.clone())
+            if !deps.contains(p.name) { deps.push(p.name.clone()) }
+        }
+    }
+    if layers.is_empty() || !(program.goal is .Entry) { return (program.clone(), false) }
+    if !dotted(program.entry) { fail Broken { at: "entry: `${program.entry}` isn't the name of a function" } }
+    let out = program.clone()
+    let source = "namespace $ROOT\n\npub fn $ROOT_ENTRY() -> str { provide { ${std.text.join(layers, ", ")} } { ${program.entry}() } }\n"
+    out.packages.push(Package { name: ROOT, source, deps })
+    (out, true)
+}
+
+/// Whether `name` is names with dots between, as `party.Videos.Host`: nothing that would change the source of `ROOT`.
+priv fn dotted(name: str) -> bool {
+    if name == "" { return false }
+    for part in name.split(".") {
+        if part == "" { return false }
+        for i in 0..part.len() {
+            let b = part.byte(i)
+            let letter = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '_'
+            if !letter && !(i > 0 && b >= '0' && b <= '9') { return false }
+        }
+    }
+    true
 }
 
 /// Refuses what refers to a package that its own doesn't name: the compiler doesn't mind. `slots`
@@ -414,9 +542,12 @@ priv fn only_deps(program: Program, edits: Vec<blood_core.EditOp>, held: Map<blo
                 // Nothing's held in the first check: then only the library is bound.
                 .Bound(id) => { let .Some(n) = held.get_cloned(id) else { continue }; if n.pkg == "std" { continue }; n }
             }
-            if used.pkg == name.pkg || program.packages.any({ p => p.name == name.pkg && p.deps.contains(used.pkg) }) { continue }
             let user = blood.declared_join(name.ns, name.label)
-            fail Wrong { text: "`$user` uses `${blood.declared_join(used.ns, used.label)}`, but `${used.pkg}` isn't in the `deps` of the package `${name.pkg}`." }
+            if used.pkg == "host" && blood.declared_join(used.ns, used.label) == "host.call" && !program.packages.any({ p => p.name == name.pkg && !p.provides.is_empty() }) {
+                fail wrong("undeclared_dep", "`$user` calls `host.call`, which only a package with layers that the host provides may call.")
+            }
+            if used.pkg == name.pkg || program.packages.any({ p => p.name == name.pkg && p.deps.contains(used.pkg) }) { continue }
+            fail wrong("undeclared_dep", "`$user` uses `${blood.declared_join(used.ns, used.label)}`, but `${used.pkg}` isn't in the `deps` of the package `${name.pkg}`.")
         }
     }
 }

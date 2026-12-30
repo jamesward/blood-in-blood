@@ -326,6 +326,18 @@ test('an edit that takes the clock from its tests is refused as a new program is
   } finally { other.close() }
 })
 
+test('the server says how long the parts of a request took', { skip: !native }, async () => {
+  const said = []
+  const timed = new Native(at('work/native').pathname, at('work/library.pack').pathname, body('""'), { times: (t) => said.push(t) })
+  try {
+    assert.equal(await timed.run(body('"${6u64 * 7}"')), '42')
+    await new Promise((done) => setTimeout(done, 200))
+    assert.equal(said.length, 1)
+    for (const part of ['fork', 'read', 'jail', 'check', 'run']) assert(said[0][part] >= 0, JSON.stringify(said))
+    assert(said[0].check > said[0].fork, JSON.stringify(said))
+  } finally { timed.close() }
+})
+
 test('a process has no more memory than the host gives it', { skip: !native }, async () => {
   // Less than the server itself has: the process can't even start the program.
   const small = new Native(at('work/native').pathname, at('work/library.pack').pathname, body('""'), { megabytes: 100 })
@@ -522,6 +534,140 @@ test('the clock that a host gives tests reaches nothing of the machine', async (
   await one(clocked('namespace main\ntest "x" { provide { std.Unsafe } { } }\n'), 'service_wiring')
   // It's for tests: the program still has nothing.
   await wrong(clocked(`${today}pub fn main.run() -> str { provide { std.tasks.SimClock, Today.Live } { "${'${Today.weekday()}'}" } }\n`), 'service_wiring', '.Clock')
+})
+
+// A package of the host's, as PartyKidsOnly's `party` is: services, and the layers that the host provides for them.
+const party = {
+  source: `namespace party
+@derive(std.Json)
+pub struct party.Video { pub id: str, pub views: u64 }
+@derive(std.Json)
+pub struct party.Get { pub id: str }
+
+pub service party.Videos {
+    fn list() -> Vec<party.Video>
+    fn get(id: str) -> Option<party.Video>
+}
+pub layer party.Videos.Host: party.Videos {
+    fn list() -> Vec<party.Video> { host.call("party.Videos.list", host.Nothing {}) }
+    fn get(id: str) -> Option<party.Video> { host.call("party.Videos.get", party.Get { id: id.clone() }) }
+}
+pub service party.Docs { fn count() -> u64 }
+pub layer party.Docs.Host: party.Docs { fn count() -> u64 { host.call("party.Docs.count", host.Nothing {}) } }
+
+/// Reaches the host, for any value of the type.
+pub fn party.Video.forget(v: party.Video) -> u64 { host.call("party.Videos.forget", party.Get { id: v.id.clone() }) }
+`,
+  deps: ['host'], provides: ['party.Videos.Host'],
+}
+const videos = [{ id: 'a', views: 2 }, { id: 'b', views: 5 }]
+const calls = []
+const host = { call: (op, args) => { calls.push([op, args]); return op === 'party.Videos.list' ? videos : op === 'party.Videos.get' ? videos.find((v) => v.id === args.id) ?? null : 0 } }
+const watching = (lines, deps = ['party'], more = '') => ({ party, main: { source: `namespace main\n${more}\npub fn main.run() -> str needs { party.Videos } {\n${lines}\n}\n`, deps } })
+
+test('the host provides layers, and the program calls them', async () => {
+  calls.length = 0
+  const said = await run(watching('let all = party.Videos.list()\nlet b = party.Videos.get("b") ?? party.Video { id: "none", views: 0 }\nlet z = party.Videos.get("z")\n"${all.len()} ${b.views} ${z is .None}"'), host)
+  assert.equal(said, '2 5 true')
+  // Each call reaches the host once, however often the program starts over.
+  assert.deepEqual(calls, [['party.Videos.list', {}], ['party.Videos.get', { id: 'b' }], ['party.Videos.get', { id: 'z' }]])
+  // A program that needs none of them runs as before.
+  assert.equal(await run({ party, main: { source: 'namespace main\npub fn main.run() -> str { "plain" }\n', deps: ['party'] } }, host), 'plain')
+})
+
+test('a program gets only the layers that the host provides', async () => {
+  // Not provided: the package has the layer, and the host doesn't provide it.
+  await wrong({ party, main: { source: 'namespace main\npub fn main.run() -> str needs { party.Docs } { "${party.Docs.count()}" }\n', deps: ['party'] } })
+  // When the host provides nothing, an entry has no `needs`.
+  await wrong(main('namespace main\npub service main.S { fn f() -> u64 }\npub fn main.run() -> str needs { main.S } { "" }\n'), 'needs')
+  // A package that calls the host is the host's.
+  await wrong({ party: { ...party, provides: [] }, main: { source: 'namespace main\npub fn main.run() -> str { "" }\n', deps: ['party'] } }, 'only a package with layers')
+  // A package that doesn't name `party` can't need it.
+  await wrong({ party, main: { source: 'namespace main\npub fn main.run() -> str needs { party.Videos } { "" }\n', deps: ['host'] } }, "isn't in the `deps`")
+  // Nor anything of the machine.
+  await wrong({ party, main: { source: 'namespace main\npub fn main.run() -> str needs { party.Videos, std.sys.Fs } { "" }\n', deps: ['party'] } })
+})
+
+test('only a package with layers that the host provides calls the host', async () => {
+  await wrong({ party, main: { source: 'namespace main\npub fn main.run() -> str { let n: u64 = host.call("party.Videos.forget", host.Nothing {}); "$n" }\n', deps: ['party', 'host'] } }, 'host.call', 'only a package with layers')
+})
+
+test("a method of a value from another package doesn't reach past `deps`", async () => {
+  // `main` names nothing of `party`, and gets one of its values.
+  const shelf = { source: 'namespace shelf\npub fn shelf.first() -> party.Video { party.Video { id: "a", views: 2 } }\n', deps: ['party'] }
+  const using = (body, deps) => ({ party, shelf, main: { source: `namespace main\npub fn main.run() -> str { let v = shelf.first(); ${body} }\n`, deps } })
+  assert.equal(await run(using('"${v.views}"', ['shelf', 'party']), host), '2')
+  assert.equal(await run(using('"${v.forget()}"', ['shelf', 'party']), host), '0')
+  await wrong(using('"${v.forget()}"', ['shelf']), "`party` isn't in the `deps` of the package `main`")
+})
+
+test("the host's mistakes aren't the program's", async () => {
+  // An answer that isn't what the operation returns.
+  await assert.rejects(run(watching('"${party.Videos.list().len()}"'), { call: () => 'nope' }), (e) => !(e instanceof Wrong) && e.message.includes("isn't JSON of what it returns") && e.message.includes('party.Videos.list'))
+  await assert.rejects(run(watching('"${party.Videos.list().len()}"'), { call: () => undefined }), (e) => e instanceof TypeError)
+  // A layer that the package doesn't have, or a name that isn't one.
+  await assert.rejects(run({ party: { ...party, provides: ['party.Nope'] }, main: { source: 'namespace main\npub fn main.run() -> str { "" }\n', deps: ['party'] } }), (e) => !(e instanceof Wrong) && e.message.includes('party.Nope'))
+  await assert.rejects(run({ party: { ...party, provides: ['party.Videos.Host }'] }, main: { source: 'namespace main\npub fn main.run() -> str { "" }\n', deps: ['party'] } }), TypeError)
+})
+
+test('a call counts as a question', async () => {
+  const one = make({ questions: 1 })
+  try {
+    await assert.rejects(one.run(watching('"${party.Videos.list().len()} ${party.Videos.get("a") is .Some(_)}"'), host), (e) => e instanceof Wrong && e.message.includes('more than 1 question'))
+  } finally { one.close?.() }
+})
+
+test('a package has many files, and an error names the file and its line', async () => {
+  const files = { 'sum.blood': 'namespace main\nfn main.sum(xs: Vec<u64>) -> u64 {\n    let t: u64 = 0\n    for x in xs { t += x }\n    t\n}\n', 'ui/show.blood': 'namespace main\nfn main.show(n: u64) -> str {\n    let xs: Vec<u64> = [1]\n    "${xs[n]}"\n}\n' }
+  const program = (call) => ({ main: { source: `namespace main\npub fn main.run() -> str { ${call} }\n`, deps: ['host'], files } })
+  assert.equal(await run(program('"${main.sum([1, 2, 3])}"')), '6')
+  await wrong(program('main.show(5)'), 'main/ui/show.blood:4', '4 |     "${xs[n]}"')
+  await wrong(program('main.sum("no")'), 'main/main.blood:2')
+  await wrong({ main: { ...program('"${main.oops()}"').main, files: { ...files, 'bad.blood': 'namespace main\nfn main.oops() -> u64 { "x" }\n' } } }, 'main/bad.blood:2')
+  for (const name of ['../up.blood', 'a/../b.blood', 'main.blood', 'x.txt', '/abs.blood'])
+    await wrong({ main: { ...program('""').main, files: { [name]: 'namespace main\n' } } }, "can't have a file named")
+  const tests = await tested({ main: { source: 'namespace main\ntest "first" { assert true }\n', deps: ['host'], files: { 'b.blood': 'namespace main\ntest "second" { assert 1u64 == 2 }\n' } } })
+  assert.deepEqual(outcomes(tests), ['first: passed', 'second: failed'])
+  assert(tests.second.text.includes('main/b.blood:2'), tests.second.text)
+})
+
+test("the host sets how far a run may go", async () => {
+  const loop = body('let n: u64 = 0\nwhile n < 100_000 { n += 1 }\n"$n"')
+  // Strings of more than 23 bytes are allocated.
+  const grow = body('let xs: Vec<str> = []\nfor i in 0..10_000u64 { xs.push("a fairly long item of the list, number $i") }\n"${xs.len()}"')
+  const small = make({ steps: 10_000 }), few = make({ allocations: 100 }), tight = make({ heap: 64 << 10 })
+  try {
+    await assert.rejects(small.run(loop), (e) => e instanceof Wrong && e.message.includes('more than 10000 steps'))
+    assert.equal(await small.run(body('"${6u64 * 7}"')), '42')
+    await assert.rejects(few.run(grow), (e) => e instanceof Wrong && e.message.includes('too much memory'))
+    await assert.rejects(tight.run(grow), (e) => e instanceof Wrong && e.message.includes('too much memory'))
+    assert.equal(await engine().run(grow), '10000')
+    // They hold for tests too.
+    const tested = await small.test(main('namespace main\ntest "long" { let n: u64 = 0; while n < 100_000 { n += 1 } }\n'))
+    assert.equal(tested[0].outcome, 'failed')
+  } finally { for (const e of [small, few, tight]) e.close?.() }
+  const zero = make({ steps: 0 })
+  try { await assert.rejects(zero.run(body('""')), TypeError) } finally { zero.close?.() }
+})
+
+test("what's wrong is data too", async () => {
+  const data = async (packages) => { try { await run(packages) } catch (e) { assert(e instanceof Wrong, String(e)); return e.diagnostics } assert.fail('it ran') }
+  // The checker's, at its file and line.
+  const files = { 'b.blood': 'namespace main\nfn main.half(n: u64) -> u64 {\n    n / 2\n}\n' }
+  const checked = await data({ main: { source: 'namespace main\npub fn main.run() -> str { "${main.half("x")}" }\n', deps: ['host'], files } })
+  assert.deepEqual(checked.map(({ file, line, code }) => ({ file, line, code })), [{ file: 'main/main.blood', line: 2, code: 'type_mismatch' }])
+  assert(checked[0].column > 0 && checked[0].message.includes('type_mismatch'), JSON.stringify(checked))
+  // The loader's.
+  const parsed = await data(body('let x = ('))
+  assert.equal(parsed[0].file, 'main/main.blood')
+  assert(parsed[0].line >= 2 && parsed[0].code !== 'wrong', JSON.stringify(parsed))
+  // A trap's, at the first place that has one.
+  const trap = await data({ main: { source: 'namespace main\npub fn main.run() -> str {\n    let xs: Vec<u64> = [1]\n    "${xs[3]}"\n}\n', deps: ['host'] } })
+  assert.deepEqual(trap.map(({ file, line, code }) => ({ file, line, code })), [{ file: 'main/main.blood', line: 4, code: 'bounds_check' }])
+  // inblood's own.
+  assert.equal((await data({ purse, ...main('namespace main\npub fn main.run() -> str { "${purse.next(1)}" }\n', ['host']) }))[0].code, 'undeclared_dep')
+  assert.equal((await data(body('let n: u64 = 0\nwhile n != 1 { n = (n + 2) % 1_000_000 }\n""')))[0].code, 'steps')
+  assert.equal((await data(main('namespace main\npub fn main.walk() -> str { "" }\n')))[0].code, 'entry')
 })
 
 test('a test reaches nothing of the machine', async () => {

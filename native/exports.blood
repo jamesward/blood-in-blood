@@ -2,22 +2,31 @@
 namespace native;
 
 /// Checks the program `base`, and then waits for others: each runs in a process of its own, from which
-/// this returns. What it says has the codes of `inblood_step` in wasm/exports.blood. False when it
+/// this returns. What it says has the codes of `inblood_step` in wasm/exports.blood, and 6 before 2: what's wrong as
+/// data, as `inblood.Wrong.data_json` has it. False when it
 /// never got to where it waits.
 @export("native_serve")
 pub fn native_serve(library: [u8], base: [u8]) -> bool needs { jail.C } {
     provide { inblood.Next.Jailed } {
         try {
-            let run = inblood.check_next(inblood.Library.of(library)?, jail.sized(inblood.Program.unpacked(base)?))?.start(inblood.Limits {})
+            let checked = inblood.check_next(inblood.Library.of(library)?, jail.sized(inblood.Program.unpacked(base)?))?
+            // For the times of a request, when the host asks for them.
+            jail.C.checked()
+            let run = checked.started()
             loop {
                 match run.go()? {
                     .Done(text) => { jail.say(1, text); return true }
                     .Tested(reports) => { jail.say(1, inblood.reports_json(reports)); return true }
                     .Asks(question) => { jail.say(3, question); run.answer(jail.hear()) }
+                    .Calls(call) => { jail.say(5, call.said()); run.answer(jail.hear()) }
                 }
             }
         } catch {
-            inblood.Wrong { text } => jail.say(2, text)
+            inblood.Wrong { text, diagnostics } => {
+                // What's wrong as data, then as text.
+                jail.say(6, inblood.Wrong { text: text.clone(), diagnostics }.data_json())
+                jail.say(2, text)
+            }
             inblood.Broken { at } => jail.say(4, at)
         }
     }

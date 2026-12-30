@@ -138,6 +138,9 @@ new InbloodWorker(module, library, { program: 1 << 20, tokens: 100_000, question
 | `questions` | none | The most questions that a program may ask. Each starts the program over, so set it if answering costs something |
 | `renew` | 1 GB | The size of the module's memory that makes a new instance |
 | `seconds` | 25 | How long a program may compute, checking included. The time that it waits for answers doesn't count |
+| `steps` | 400 million | How many steps a run may take, all its starts and tests together |
+| `allocations` | 20 million | How many allocations it may make |
+| `heap` | 256 MB | How many bytes it may have allocated at once |
 | `MEMORY` | 2048 | Not an option, but what `build.sh` takes: the most MB of the module's memory |
 
 ## As a native server
@@ -161,7 +164,17 @@ It's fast because the server checks one program when it starts, the *base*, and 
 - A program may compute for `seconds`. With the time that it waits for answers, it has 5 seconds more.
 - Its process may have `megabytes` of memory, counted as address space, and starts with what the server has: about 270 MB here. Past that, the program is `Wrong`.
 - `seconds` and `megabytes` count checking too.
-- `program`, `tokens` and `questions` are as for `Inblood`.
+- `program`, `tokens`, `questions`, `steps`, `allocations` and `heap` are as for `Inblood`.
+- `times`, a function, gets for each run how long its parts took, in milliseconds: `fork`, `read` (the program), `jail` (locking the process in), `check` and `run`, which has the time of the answers too. `node js/times.mjs` prints them. With `INBLOOD_TIMES=1` in its environment, the server writes them to standard error.
+
+On a laptop (Intel i9-10885H), with `node js/times.mjs`, as medians of 20 runs in milliseconds:
+
+| | fork | read | jail | check | run | all, from Node |
+|---|---|---|---|---|---|---|
+| A program that's the same as the base | 5.7 | 0.0 | 0.1 | 159.4 | 16.1 | 190.1 |
+| A trivial program as an edit of the base | 5.6 | 0.0 | 0.1 | 179.5 | 16.6 | 210.6 |
+
+Checking is most of a request, whatever the program is, even one that's the same as the base: `check_next` has the compiler's answers for the base, and still checks the edit's roots and links them. Running a trivial program takes 16 ms. Forking takes 6 ms, and reading the program and locking the process in less than one. What's left, some 9 ms, is Node's: the named pipes, the files and the messages.
 - It runs on x86-64 and is written for arm64 too, where nobody has tried it. Some hosts don't let a process lock itself in, and then the server runs no program at all. `jail/test.sh` tells whether yours does, and needs only Clang.
 - `js/native.mjs` is for Node. For a host in another language, [`jail/jail.c`](jail/jail.c) describes the protocol: lines on standard input, and files or named pipes. The server takes the limits as arguments: `native LIBRARY.pack BASE.pack [JOBS [SECONDS [MEGABYTES [BYTES [TOKENS]]]]]`.
 
@@ -175,6 +188,7 @@ loop {
     match run.go()? {
         .Done(text) => return text
         .Asks(question) => run.answer(answer_to(question))
+        .Calls(call) => run.answer(json_of(call.op, call.args))
         .Tested(_) => return ""
     }
 }
@@ -200,6 +214,14 @@ in main.run at main/main.blood:7:33
     i = 3
 ```
 
+`Wrong` has the same as data in `diagnostics`, for an author that's a program, such as an agent. Each is `{ file, line, column, code, message }`:
+
+```js
+[{ file: 'main/main.blood', line: 7, column: 33, code: 'bounds_check', message: 'The program failed: bounds_check …' }]
+```
+
+`code` is the checker's (`type_mismatch`, `unbound_name`), a trap's (`bounds_check`, `assertion_failed`), or one of `inblood`'s: `undeclared_dep`, `too_big`, `steps`, `memory`, `stack`, `time`, `questions`, `entry`, `name`, `file` and `tests`. One with no place in the source has `file: ''` and `line: 0`. A refused test's `text` has only the text. From Blood it's `Wrong.diagnostics`, and `Wrong.data_json` for a host in another language.
+
 Any other error is a fault of this library or of the host. In Blood the two are the failures `Wrong` and `Broken`. One difference: the module has no clock, and nor has Blood a limit on the time of checking, so `InbloodWorker` and the native server stop what takes too long from outside.
 
 ## How asking works
@@ -212,6 +234,14 @@ The interpreter can't pause. At a question without an answer the program stops, 
 
 ## Give a program more than questions
 
+A package is one file, `source`, or more: `files` has the others by their paths in it, and an error names the file and its line:
+
+```js
+{ main: { source, deps: ['host'], files: { 'ui/view.blood': view, 'rules.blood': rules } } }
+```
+
+Each file has its own `namespace` line. A path has names of letters, digits, `_` and `-`, with `/` between, and ends with `.blood`. From Blood it's `Package.files`.
+
 A program can have several packages, and some can be yours. Each reaches only the packages in its `deps`, and what's `priv` in one stays there. So write a package that turns your operations into questions, and give the untrusted package that one in place of `host`:
 
 ```js
@@ -223,7 +253,52 @@ A program can have several packages, and some can be yours. Each reaches only th
 
 `theirs` can now call `shapes.circle(5.0)`, if you wrote that, and can't ask you anything else.
 
-`deps` limit the names that a package writes. A value that one of your functions returns still has its methods, whichever package its type is from, so return no value whose methods the program mustn't call.
+`deps` limit the names that a package writes, and the functions that it calls: a method of a value from a package that isn't in its `deps` is refused too.
+
+### Provide layers
+
+A package of yours can declare services, as Blood does, and you provide its layers to the program. The program's `main.run` then has `needs` of their services, as a Blood program's `main` has, and calls them:
+
+```blood
+namespace party
+
+@derive(std.Json)
+pub struct party.Video { pub id: str, pub views: u64 }
+@derive(std.Json)
+pub struct party.Get { pub id: str }
+
+pub service party.Videos {
+    fn list() -> Vec<party.Video>
+    fn get(id: str) -> Option<party.Video>
+}
+
+pub layer party.Videos.Host: party.Videos {
+    fn list() -> Vec<party.Video> { host.call("party.Videos.list", host.Nothing {}) }
+    fn get(id: str) -> Option<party.Video> { host.call("party.Videos.get", party.Get { id: id.clone() }) }
+}
+```
+
+```blood
+namespace main
+
+pub fn main.run() -> str needs { party.Videos } { "${party.Videos.list().len()} videos" }
+```
+
+```js
+const program = {
+  party: { source: party, deps: ['host'], provides: ['party.Videos.Host'] },
+  main: { source, deps: ['party'] },
+}
+const text = await engine.run(program, { call: async (op, args) => op === 'party.Videos.list' ? await videos() : find(args.id) })
+```
+
+- `provides` names the package's layers that you provide. `main.run` runs inside `provide { .. }` of all of them, so the checker refuses a `needs` that they don't answer, and nothing else is provided.
+- `host.call(op, args)` crosses to you: `call` gets `op` and the arguments as a JavaScript value, and answers with a value that's JSON of what the operation returns. Arguments and answers are data, of types with `@derive(std.Json)`: scalars, `str`, `Vec`, `Option`, and structs and enums of those. JSON of JavaScript has numbers of 53 bits, so a `u64` past that needs a `str`.
+- Only a package with layers in `provides` may call `host.call`: its source is yours. Give it `deps: ['host']`. The program's packages name its services and types.
+- A call is a question: it counts in `questions`, and the program starts over once it has the answer, so the same call in a run is answered once. A call's arguments are the program's, so check them as you would a question.
+- An answer that isn't JSON of what the operation returns is your mistake, and an `Error`, not `Wrong`.
+- A test provides what it needs itself, as in Blood: a layer of yours for tests, or the one that calls you.
+- From Blood, `Package.provides`, and `go` returns `.Calls(call)`, to answer with `run.answer` as a question.
 
 An error shows source lines and values only of the entry's package, `main`, and of those that you give `shown: true`, from Blood those in the `Program`'s `shown`. It still names the functions of the others that it went through, with their lines.
 
@@ -231,11 +306,11 @@ An error shows source lines and values only of the entry's package, `main`, and 
 
 These hold for every way of running it:
 
-- **Capabilities:** Blood's checker refuses a package that uses what it wasn't given, and a program's packages are given nothing but the `Clock` that a host may give their tests, which the interpreter has nothing behind. It refuses `needs` only on an entry that isn't named `main`, and nobody provides them anyway, so `inblood` refuses an entry with any `needs`, parameters or type parameters.
-- **Packages:** every name that the compiler bound is checked against `deps`. `inblood` does this itself, as Blood 0.0.26 checks the names in a function's body but not those in a type or a signature.
+- **Capabilities:** Blood's checker refuses a package that uses what it wasn't given, and a program's packages are given nothing but the `Clock` that a host may give their tests, which the interpreter has nothing behind. It refuses `needs` only on an entry that isn't named `main`, and nobody provides them anyway, so `inblood` refuses an entry with any `needs`, parameters or type parameters, but those that the layers you provide answer.
+- **Packages:** every name that the compiler bound is checked against `deps`, and every call that it resolved. `inblood` does this itself, as Blood 0.0.26 checks the names in a function's body but not those in a type or a signature, nor the methods of a value.
 - **The interpreter:** it runs the program's code as data. No machine code is made from it.
 - **Sizes:** a program's source may have 1 MB and 100,000 tokens unless you allow more, from JavaScript up to 64 MB, and its result and each question 64 MB.
-- **Limits:** 400 million steps, 20 million allocations and 256 MB, and as many questions as you allow. From Blood you can set your own `Limits`. They don't cover checking the source, or all of the interpreter's own memory. Around those, from outside: in the native server the time and memory of its process, and in WebAssembly the module's 2 GB, and the time that `InbloodWorker` allows. The Blood library has only the size of the program.
+- **Limits:** 400 million steps, 20 million allocations and 256 MB, and as many questions as you allow. From JavaScript `steps`, `allocations` and `heap` set others, and from Blood your own `Limits`. They don't cover checking the source, or all of the interpreter's own memory. Around those, from outside: in the native server the time and memory of its process, and in WebAssembly the module's 2 GB, and the time that `InbloodWorker` allows. The Blood library has only the size of the program.
 
 That's a whole compiler, so expect it to have holes. What stops a program that finds one depends on the way:
 
@@ -249,8 +324,8 @@ Limit time and memory from outside too, as you would for any program that you do
 
 - It's tied to Blood 0.0.26. `open.sh` makes five private functions of the compiler public, and adds a line to each of two functions of its tracing.
 - Tasks run one after another, with `std.tasks.Tasks.Deterministic`: threads need a capability. A program with tasks takes about 3 s longer in WebAssembly, to check that part of the standard library for it.
-- A program returns a `str`, and questions and answers are `str`.
-- A package is one file of source. The files of a bigger one can be joined, each with its own `namespace` line, as `build.sh` does with `verify`.
+- A program returns a `str`, and questions are `str`. Calls of the layers that you provide cross as JSON.
+- An entry takes no arguments, and a program runs once: it keeps nothing between runs.
 - The compiler's allocator for WebAssembly leaves free memory in pieces. Since each run starts from the same memory, that no longer adds up from one run to the next.
 
 ## Test

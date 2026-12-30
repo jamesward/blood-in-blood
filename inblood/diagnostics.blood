@@ -1,0 +1,70 @@
+/// What's wrong with a program as data, beside the text of `Wrong`: for an author that's a program, such as an agent.
+namespace inblood;
+
+/// One thing wrong with a program: the file and where in it, as errors name them (empty and 0 when it has no
+/// place), its code, and what it says. The code is the checker's (`type_mismatch`), a trap's (`bounds_check`), or one
+/// of `inblood`'s: `undeclared_dep`, `too_big`, `steps`, `memory`, `stack`, `questions`, `entry`, `name` or `file`.
+@derive(std.Json)
+pub struct Diagnostic { file: str = "", line: u64 = 0, column: u64 = 0, code: str, message: str }
+
+/// Each thing that `w` says, at least one.
+pub fn Wrong.data(w: Wrong) -> Vec<Diagnostic> {
+    if w.diagnostics.is_empty() { [Diagnostic { code: "wrong", message: w.text.clone() }] } else { w.diagnostics.clone() }
+}
+
+/// As JSON, for a host in another language: a list of `{ file, line, column, code, message }`.
+pub fn Wrong.data_json(w: Wrong) -> str { std.json.encode(w.data()) }
+
+/// A fault of the program that has no place in its source.
+fn wrong(code: str, text: str) -> Wrong { Wrong { text: text.clone(), diagnostics: [Diagnostic { code: code.clone(), message: text.clone() }] } }
+
+/// The checker's refusal, as text and as data. A refusal of a test has the text only.
+fn refusal(mut cs: blood.query.QuerySession, sites: blood.drive.ImportSites) -> Wrong needs { std.sys.Fs } fails { Broken } {
+    let text = rejected(mut cs, sites)?
+    let contexts = blood.drive.query_issue_contexts(mut cs, sites)
+    let out: Vec<Diagnostic> = []
+    for issue in blood.query.reported_issues(cs.result.issues.view_of()) {
+        let fault = blood_core.unpacked<blood.drive_core.Fault>(issue.fault.view_of()) ?? continue
+        for d in fault_data(fault, contexts.get_cloned(issue.member)) { out.push(d.clone()) }
+    }
+    Wrong { text, diagnostics: in_order(out) }
+}
+
+/// What the loader refused, as text and as data.
+fn load_refusal(faults: Vec<blood.ingest.LocatedFault>, delta: blood.ingest.IngestDelta) -> Wrong {
+    let text = blood.drive.qv2_import_text(.Rejected(faults.clone()), delta, .Compact)
+    let out: Vec<Diagnostic> = []
+    for lf in faults {
+        let item = blood.drive_core.Fault.rejected(.Load, lf.path, lf.diags)
+        let ctx: Option<blood.diag.DiagSpanContext> = .None
+        for op in delta.ops {
+            if op is .Upsert { unit } && unit.path == lf.path { ctx = .Some(.Text { path: unit.path.clone(), source: unit.text.clone(), default_ns: unit.default_ns.clone() }) }
+        }
+        for d in fault_data(item, ctx) { out.push(d.clone()) }
+    }
+    Wrong { text, diagnostics: in_order(out) }
+}
+
+priv fn fault_data(fault: blood.drive_core.Fault, ctx: Option<blood.diag.DiagSpanContext>) -> Vec<Diagnostic> {
+    let out: Vec<Diagnostic> = []
+    for group in blood.diag.diagnostic_groups(fault.clone()) {
+        let message = blood.diag.render_fault_with_context(group, ctx, .Compact)
+        let code = match group.why {
+            .Rejected { diags } => if diags.is_empty() { "rejected" } else { blood.code_name(diags[0].code) }
+            .Unsupported { .. } => "unsupported"
+            _ => "rejected"
+        }
+        match blood.diag.fault_source_location(group, ctx) {
+            .Some(at) => out.push(Diagnostic { file: at.path.clone(), line: at.line, column: at.col, code, message })
+            .None => out.push(Diagnostic { code, message })
+        }
+    }
+    out
+}
+
+/// In the order of the source, as the text has them.
+priv fn in_order(all: Vec<Diagnostic>) -> Vec<Diagnostic> {
+    let out = all.clone()
+    out.sort_by() { a, b => std.Ord.cmp((a.file.clone(), a.line, a.column), (b.file.clone(), b.line, b.column)) }
+    out
+}

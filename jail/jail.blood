@@ -9,6 +9,7 @@ pub extern service C {
     fn say(code: u32, text: [u8]) = "jail_say";
     fn source() -> u64 = "jail_source";
     fn tokens() -> u64 = "jail_tokens";
+    fn checked() = "jail_checked";
 }
 
 /// `next` returns only in a new process, which is locked in and has the program that it's for.

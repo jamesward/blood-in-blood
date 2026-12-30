@@ -2,8 +2,20 @@
 // InbloodWorker: Inblood runs on the caller's thread, and can't stop a program that computes.
 const bytes = new TextEncoder()
 
-/** The program is at fault: `message` is for its author, with the line. */
-export class Wrong extends Error {}
+/**
+ * The program is at fault: `message` is for its author, with the line. `diagnostics` has the same as data, at least one:
+ * each `{ file, line, column, code, message }`, as `inblood.Diagnostic` has them. `file` is '' and `line` 0 for one with
+ * no place in the source.
+ */
+export class Wrong extends Error {
+  constructor(message, diagnostics = [{ file: '', line: 0, column: 0, code: 'wrong', message }]) {
+    super(message)
+    this.diagnostics = diagnostics
+  }
+}
+
+// One of the host's own, with its code.
+const wrong = (code, message) => new Wrong(message, [{ file: '', line: 0, column: 0, code, message }])
 
 /** The most bytes that a packed program, its result or one of its questions may have. jail/jail.c has the same. */
 export const MOST = 64 << 20
@@ -26,8 +38,32 @@ export const SECONDS = 25
 // The code of the trap at which the module had no more memory: `arena_out_of_memory`, as in native/main.c.
 const NO_MEMORY = 7
 
-const late = (seconds) => new Wrong(`The program took too long: it may compute for ${seconds === 1 ? 'a second' : `${seconds} seconds`}.`)
+const late = (seconds) => wrong('time', `The program took too long: it may compute for ${seconds === 1 ? 'a second' : `${seconds} seconds`}.`)
 const nobody = () => { throw new Error('the program asks, and nobody answers') }
+const uncalled = (op) => { throw new Error(`a layer calls ${op}, and nobody answers`) }
+
+/**
+ * What answers a program: `ask` answers a question of `host.ask` with a string, or a promise of one, and `call` a
+ * call of a layer that the host provides, as `call(op, args)`, with `op` such as 'party.Videos.list' and `args`
+ * parsed from JSON, with a value that `JSON.stringify` writes as what the operation returns, or a promise of one.
+ * A function is `ask`. Numbers of more than 53 bits lose their precision in JSON of JavaScript.
+ */
+export const answering = (host = {}) => {
+  const { ask = nobody, call = uncalled } = typeof host === 'function' ? { ask: host } : host
+  return async (code, text) => {
+    if (code === ASKS) return ask(text)
+    const line = text.indexOf('\n'), op = text.slice(0, line)
+    const answer = JSON.stringify(await call(op, JSON.parse(text.slice(line + 1))))
+    if (answer === undefined) throw new TypeError(`the answer to ${op} isn't JSON`)
+    return answer
+  }
+}
+
+// What `inblood_step` and the native server say: as in wasm/exports.blood.
+export const DONE = 1, WRONG = 2, ASKS = 3, BROKEN = 4, CALLS = 5, DIAGNOSTICS = 6
+
+/** A Wrong of the host's, as the engines make them. */
+export { wrong }
 
 export class Inblood {
   #running = false
@@ -42,11 +78,12 @@ export class Inblood {
    * most bytes that a packed program may have, `tokens` the most tokens, `questions` the most that a program may
    * ask, `renew` the size of memory that makes a new instance, and `seconds` how long a program may compute.
    * This thread can't be interrupted, so `seconds` is held only once checking is done and at each question:
-   * `InbloodWorker` stops a program on time.
+   * `InbloodWorker` stops a program on time. `steps`, `allocations` and `heap` (bytes) are how far a run may go,
+   * all its starts together, unless they're those of `inblood.Limits`: 400 million, 20 million and 256 MB.
    */
-  constructor(module, library, { program = PROGRAM, tokens = TOKENS, questions = Infinity, renew = RENEW, seconds = SECONDS } = {}) {
+  constructor(module, library, { program = PROGRAM, tokens = TOKENS, questions = Infinity, renew = RENEW, seconds = SECONDS, steps, allocations, heap } = {}) {
     if (!(program <= MOST)) throw new Error(`a program may have at most ${MOST} bytes`)
-    Object.assign(this, { module, library, program, tokens, questions, renew, seconds })
+    Object.assign(this, { module, library, program, tokens, questions, renew, seconds, limits: { steps, allocations, heap } })
     this.#open()
   }
 
@@ -74,9 +111,12 @@ export class Inblood {
    * Runs `main.run` of the package `main`, and returns its text. `packages` has for each name its
    * `source` and `deps`, and `shown: true` for one besides `main` whose source and values an error may show.
    * `testCaps`, from `TEST_CAPS`, are the capabilities that its tests have, as `test_caps` in a `package.blood`.
-   * `ask` answers a question of `host.ask` with a string, or a promise of one.
+   * `provides` are names of layers of the package that the host provides: `main.run` runs inside a `provide` of all
+   * of them, so it may have `needs` of their services, and only such a package may call `host.call`.
+   * `files` has the package's other files by their paths in it, as `{ 'ui/view.blood': source }`: `source` is `NAME.blood`.
+   * `host` answers the program, as `answering` takes it: `ask` for `host.ask`, and `call` for `host.call`.
    */
-  async run(packages, ask = nobody) { return this.#go(packages, ask, false) }
+  async run(packages, host) { return this.#go(packages, host, false) }
 
   /**
    * Runs each `test` and `prop` of the package `main` and of those that are `shown`, as `blood test` does, and returns
@@ -84,31 +124,31 @@ export class Inblood {
    * 'skipped' or 'refused', and `text` says why, for the program's author. A test that doesn't compile is 'refused',
    * and the others run. Throws `Wrong` when the program can't be read, or when the tests don't compile together.
    */
-  async test(packages, ask = nobody) { return JSON.parse(await this.#go(packages, ask, true)) }
+  async test(packages, host) { return JSON.parse(await this.#go(packages, host, true)) }
 
-  async #go(packages, ask, tests) {
+  async #go(packages, host, tests) {
     // Two at once would share the answers.
     if (this.#running) throw new Error('an engine runs one program at a time')
-    const program = packed(packages, this.program, tests)
+    const program = packed(packages, this.program, tests, this.limits)
     if (this.#stale || this.wasm.memory.buffer.byteLength > this.renew) this.#open()
     else if (this.#used) this.#restore()
     this.#used = this.#running = true
     try {
-      return await this.#run(program, ask)
+      return await this.#run(program, answering(host))
     } catch (e) {
       if (e instanceof Wrong) throw e
       // What stops the module in a call leaves its stack pointer where it was: it's set back before the next run, if
       // the module exports it.
       this.#stale = !this.#start.globals.length
       if (!(e instanceof WebAssembly.RuntimeError)) throw e
-      if (this.#trap() === NO_MEMORY) throw new Wrong('The program used too much memory.')
+      if (this.#trap() === NO_MEMORY) throw wrong('memory', 'The program used too much memory.')
       throw new Error(`inblood is broken: ${e.message}`)
     } finally {
       this.#running = false
     }
   }
 
-  async #run(program, ask) {
+  async #run(program, answer) {
     // As a u64: Infinity is all of them.
     const questions = BigInt.asUintN(64, this.questions === Infinity ? -1n : BigInt(this.questions))
     // The time that the program computes, and not that of the answers.
@@ -120,12 +160,12 @@ export class Inblood {
       count()
       if (code === 0) continue
       const said = this.#read()
-      if (code === 1) return said
-      if (code === 2) throw new Wrong(said)
-      if (code !== 3) throw new Error(`inblood is broken: ${said}`)
-      const answer = bytes.encode(await ask(said))
+      if (code === DONE) return said
+      if (code === WRONG) { this.wasm.inblood_detail(this.handle); throw new Wrong(said, JSON.parse(this.#read())) }
+      if (code !== ASKS && code !== CALLS) throw new Error(`inblood is broken: ${said}`)
+      const answered = bytes.encode(await answer(code, said))
       from = performance.now()
-      this.#give(this.wasm.inblood_answer, answer)
+      this.#give(this.wasm.inblood_answer, answered)
     }
   }
 
@@ -149,7 +189,7 @@ export class Inblood {
     const [at, size] = this.buffer, all = new TextDecoder()
     let out = ''
     for (let from = 0, n; (n = this.wasm.inblood_read(this.handle, BigInt(from), at, size)); from += n) {
-      if (from + n > MOST) throw new Wrong('The program said too much.')
+      if (from + n > MOST) throw wrong('too_big', 'The program said too much.')
       out += all.decode(new Uint8Array(this.wasm.memory.buffer, at, n), { stream: true })
     }
     return out + all.decode()
@@ -191,25 +231,25 @@ export class InbloodWorker {
   }
 
   /** As `Inblood.run`. */
-  async run(packages, ask = nobody) { return this.#go(packages, ask, false) }
+  async run(packages, host) { return this.#go(packages, host, false) }
 
   /** As `Inblood.test`. */
-  async test(packages, ask = nobody) { return JSON.parse(await this.#go(packages, ask, true)) }
+  async test(packages, host) { return JSON.parse(await this.#go(packages, host, true)) }
 
-  async #go(packages, ask, tests) {
+  async #go(packages, host, tests) {
     if (this.#running) throw new Error('an engine runs one program at a time')
     // Here, so that the host's mistake is a `TypeError` as it is of `Inblood`, and not the worker's.
-    for (const { testCaps = [] } of Object.values(packages)) givable(testCaps)
+    packed(packages, MOST, tests, this.options)
     this.#running = true
     try {
       await this.ready
-      return await this.#run(packages, ask, tests)
+      return await this.#run(packages, answering(host), tests)
     } finally {
       this.#running = false
     }
   }
 
-  #run(packages, ask, tests) {
+  #run(packages, answer, tests) {
     const worker = this.#worker
     return new Promise((resolve, reject) => {
       let clock = null, over = false
@@ -224,12 +264,12 @@ export class InbloodWorker {
         clearTimeout(clock)
         if (m.type === 'ask') {
           let text
-          try { text = await ask(m.question) } catch (e) { if (!over) anew(e); return }
+          try { text = await answer(m.code, m.question) } catch (e) { if (!over) anew(e); return }
           if (over) return
           wind()
           worker.send({ type: 'answer', text })
         } else if (m.type === 'done') end(null, m.text)
-        else if (m.type === 'wrong') end(new Wrong(m.text))
+        else if (m.type === 'wrong') end(new Wrong(m.text, m.diagnostics))
         else if (m.type === 'broken') end(new Error(m.text))
         else anew(new Error(m.text))
       })
@@ -277,14 +317,24 @@ export const TEST_CAPS = Object.freeze(['Clock'])
 const givable = (testCaps) => { for (const c of testCaps) if (!TEST_CAPS.includes(c)) throw new TypeError(`inblood can give tests only ${TEST_CAPS.join(', ')}, not ${JSON.stringify(c)}`) }
 
 /** A program, as `inblood.Program.unpacked` takes it: to call `main.run`, or with `tests` to run its tests. */
-export const packed = (packages, most = MOST, tests = false) => {
-  const out = pack(Object.entries(packages).flatMap(([name, { source, deps = [], shown = false, testCaps = [] }]) => {
+export const packed = (packages, most = MOST, tests = false, { steps, allocations, heap } = {}) => {
+  // Of the whole program, beside the first package's name.
+  const limits = Object.entries({ steps, pieces: allocations, heap }).filter(([, n]) => n !== undefined).map(([k, n]) => {
+    if (!Number.isSafeInteger(n) || n < 1) throw new TypeError(`${k} must be a whole number of at least 1`)
+    return `/${k}:${n}`
+  })
+  const out = pack(Object.entries(packages).flatMap(([name, { source, deps = [], shown = false, testCaps = [], provides = [], files = {} }], i) => {
     // A space would make a name into a name and a package that it may use, and a slash into `/shown` or `/tests`.
-    for (const n of [name, ...deps]) if (!/^[^\s\/\\]+$/.test(n)) throw new Wrong(`A package can't be named ${JSON.stringify(n)}.`)
+    for (const n of [name, ...deps]) if (!/^[^\s\/\\]+$/.test(n)) throw wrong('name', `A package can't be named ${JSON.stringify(n)}.`)
     givable(testCaps)
-    return [[name, ...deps, ...(shown ? ['/shown'] : []), ...(tests ? ['/tests'] : []), ...testCaps.map((c) => `/test_cap:${c}`)].join(' '), source]
+    for (const l of provides) if (!/^[A-Za-z_]\w*(\.[A-Za-z_]\w*)*$/.test(l)) throw new TypeError(`${JSON.stringify(l)} isn't the name of a layer`)
+    const more = Object.entries(files).flatMap(([path, text]) => {
+      if (/[\s]/.test(path)) throw wrong('file', `The package ${name} can't have a file named ${JSON.stringify(path)}.`)
+      return [`${name} /file:${path}`, text]
+    })
+    return [[name, ...deps, ...(shown ? ['/shown'] : []), ...(tests ? ['/tests'] : []), ...testCaps.map((c) => `/test_cap:${c}`), ...provides.map((l) => `/provide:${l}`), ...(i === 0 ? limits : [])].join(' '), source, ...more]
   }))
-  if (out.length > most) throw new Wrong(`The program is too big: it may have ${most} bytes.`)
+  if (out.length > most) throw wrong('too_big', `The program is too big: it may have ${most} bytes.`)
   return out
 }
 

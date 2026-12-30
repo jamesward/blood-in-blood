@@ -1,7 +1,9 @@
 // native LIBRARY.pack BASE.pack [JOBS [SECONDS [MEGABYTES [BYTES [TOKENS]]]]]: runs programs that nobody trusts, each in a
 // process that's locked in. jail/jail.c has how to ask for one. BASE is a small program that saves the others time. JOBS run
 // at once, each for SECONDS, checking included, and in MEGABYTES of memory. Each program's source may have BYTES and
-// TOKENS in all. Left out, these are 1, 25, 1100, 1048576 and 100000.
+// TOKENS in all. Left out, these are 1, 25, 1100, 1048576 and 100000. With INBLOOD_TIMES=1 in its environment, each process
+// writes to standard error how long the parts of its request took: the fork, reading the program, locking in, checking and
+// running.
 #define _GNU_SOURCE
 #include "../jail/jail.h"
 #include <stdbool.h>
@@ -30,9 +32,16 @@ int main(int count, char **args) {
   if (count < 3) { fprintf(stderr, "native LIBRARY.pack BASE.pack [JOBS [SECONDS [MEGABYTES [BYTES [TOKENS]]]]]\n"); return 64; }
   // Programs can't see this process's environment, if it has none. The first is needed: a second thread
   // doesn't survive a fork. The others give memory back that's no longer used.
-  static char *env[] = {"BLOOD_THREADS=1", "MALLOC_TRIM_THRESHOLD_=1000000", "MALLOC_MMAP_THRESHOLD_=131072", NULL};
+  // INBLOOD_TIMES=1 passes through: then each process says on standard error how long its request's parts took.
+  static char *env[] = {"BLOOD_THREADS=1", "MALLOC_TRIM_THRESHOLD_=1000000", "MALLOC_MMAP_THRESHOLD_=131072", NULL, NULL};
   extern char **environ;
-  if (!environ[0] || strcmp(environ[0], env[0])) { execve("/proc/self/exe", args, env); perror("execve"); return 70; }
+  if (!environ[0] || strcmp(environ[0], env[0])) {
+    const char *times = getenv("INBLOOD_TIMES");
+    if (times && !strcmp(times, "1")) env[3] = "INBLOOD_TIMES=1";
+    execve("/proc/self/exe", args, env); perror("execve"); return 70;
+  }
+  const char *times = getenv("INBLOOD_TIMES");
+  jail_limits.times = times && !strcmp(times, "1");
   if (count > 3) jail_limits.jobs = atoi(args[3]);
   if (count > 4 && atoi(args[4]) > 0) jail_limits.seconds = atoi(args[4]);
   if (count > 5 && atoi(args[5]) > 0) jail_limits.bytes = atoi(args[5]) * 1000000ULL;
@@ -45,6 +54,8 @@ int main(int count, char **args) {
   // inblood/run.blood, and the rest is ours. Codes are one more than those of `blood.compiler.trap_code`.
   if (blood_last_trap_code() == 7) {
     static const char text[] = "The program used too much memory.";
+    static const char data[] = "[{\"file\":\"\",\"line\":0,\"column\":0,\"code\":\"memory\",\"message\":\"The program used too much memory.\"}]";
+    jail_say(6, data, sizeof data - 1);  // As native/exports.blood says what's wrong: as data, then as text.
     jail_say(2, text, sizeof text - 1);
   } else {
     const char *text = blood_last_trap_msg();

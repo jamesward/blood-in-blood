@@ -9,8 +9,28 @@ priv fn known() -> str { \"\\u{1}known\" }
 priv fn texts() -> str { \"\\u{1}texts\" }
 
 /// Asks the host. The answer to a question never changes while the program runs.
-pub fn host.ask(question: str) -> str {
-    let asked = \"\\u{1}ask $$question\"
+pub fn host.ask(question: str) -> str { answered(\"\\u{1}ask $$question\") }
+
+/// Calls the host, for a layer that the host provides: `op` names the operation, as `party.Videos.list`,
+/// and the host's answer is JSON of an `R`. Only a package with layers that the host provides may call
+/// this. As a question, a call with the same `op` and `args` has the same answer while the program runs.
+pub fn host.call<A: std.Json, R: std.Json>(op: str, args: A) -> R {
+    let answer = answered(\"\\u{1}call $$op\\n$${std.json.encode(args)}\")
+    std.json.decode<R>(answer) catch { std.json.Bad { .. } => misanswered<R>(\"\\u{1}call $$op\") }
+}
+
+/// No arguments, for `host.call`.
+@derive(std.Json)
+pub struct host.Nothing {}
+
+/// Stops the program where the host's answer isn't JSON of what the call returns: the host's fault. `call`
+/// is as a call is in the trace, which has it whole.
+priv fn misanswered<R: std.Json>(call: str) -> R {
+    assert call == \"\"
+    misanswered<R>(call)
+}
+
+priv fn answered(asked: str) -> str {
     let q = std.bytes.of_str(asked)
     let questions = known()
     let all = std.bytes.of_str(questions)
@@ -42,8 +62,9 @@ priv fn unknown(question: str) -> str {
 }
 "
 
-/// In front of a question, as `host.ask` writes it.
+/// In front of a question, as `host.ask` writes it, and of a call, as `host.call` does.
 priv const ASKED: str = "\u{1}ask "
+priv const CALLED: str = "\u{1}call "
 priv const KNOWN: str = "\u{1}known"
 priv const TEXTS: str = "\u{1}texts"
 
@@ -65,18 +86,38 @@ pub enum Outcome {
     Tested(Vec<Report>)
     /// The program asks the host. `Run.answer`, then `Run.go` again.
     Asks(str)
+    /// A layer that the host provides calls it. `Run.answer` with JSON of what the operation returns, then `Run.go` again.
+    Calls(Call)
 }
 
-pub struct Run { priv checked: Checked, priv limits: Limits, priv left: u64, priv known: str, priv texts: str, priv asked: Option<str>, priv answered: u64 = 0, priv reports: Vec<Report> = [] }
+/// What `host.call` asks: the operation, as `party.Videos.list`, and its arguments as JSON. The program chooses
+/// the arguments.
+pub struct Call { op: str, args: str }
+
+/// As a host in another language takes it: the operation, a line feed, and the arguments.
+pub fn Call.said(c: Call) -> str { "${c.op}\n${c.args}" }
+
+/// What the program waits for the host to answer: as `host.ask` or `host.call` wrote it.
+priv enum Question { Ask(str), Call(Call) }
+
+priv fn Question.key(q: Question) -> str {
+    match q { .Ask(text) => "$ASKED$text", .Call(c) => "$CALLED${c.op}\n${c.args}" }
+}
+
+pub struct Run { priv checked: Checked, priv limits: Limits, priv left: u64, priv known: str, priv texts: str, priv asked: Option<Question>, priv answered: u64 = 0, priv reports: Vec<Report> = [] }
 
 pub fn Checked.start(checked: Checked, limits: Limits) -> Run {
     Run { checked: checked.clone(), limits, left: limits.steps, known: "", texts: "", asked: .None }
 }
 
+/// Starts it with the `limits` of its `Program`.
+pub fn Checked.started(checked: Checked) -> Run { checked.start(checked.limits) }
+
 /// Answers the question that `go` came back with.
 pub fn Run.answer(mut run: Run, answer: str) {
     if run.asked is .Some(q) {
-        run.known.push("${ASKED.len() + q.len()} ${answer.len()} $ASKED$q")
+        let key = q.key()
+        run.known.push("${key.len()} ${answer.len()} $key")
         run.texts.push(answer)
         run.answered += 1
     }
@@ -89,29 +130,63 @@ pub fn Run.go(mut run: Run) -> Outcome fails { Wrong, Broken } {
     put_answers(mut m, run.known, run.texts)?
     if run.checked.work is .Tests { return go_tests(mut run, m)? }
     let heap = blood.eval.heap_new()
-    let how = blood.eval.EvalRun { budget: blood.eval.Budget { max_steps: run.left, max_allocs: run.limits.pieces, max_bytes: run.limits.bytes } }
+    // As tests have it: a program that reads which system it's on, as `std.json` does, is told the host's.
+    let how = blood.eval.EvalRun { budget: blood.eval.Budget { max_steps: run.left, max_allocs: run.limits.pieces, max_bytes: run.limits.bytes }, target_os: blood.runner.vm_target_os(blood.drive_core.host_target_triple()) }
     let seen = blood.eval.TraceCapture { keep_frames: true }
     let index = blood.eval.eval_callees(m)
     try {
         let value = blood.eval.eval_run_traced_seeded(m, index, m.entry, [], mut heap, how, mut seen, blood.eval.FIBER_SEED)?.value
-        if !(value is .Str || value is .StrRef) { fail Wrong { text: "The entry must return a `str`." } }
+        if !(value is .Str || value is .StrRef) { fail wrong("entry", "The entry must return a `str`.") }
         Outcome.Done(blood.eval.heap_str_to_owned(heap, value)?)
     } catch {
         blood.eval.Trap { kind, steps, detail, .. } => {
             if question(m, seen) is .Some(q) { return asks(mut run, move q, steps)? }
-            fail Wrong { text: failure(run, m, seen, kind, detail, "The program") }
+            misanswered(m, seen)?
+            fail trapped(run, m, seen, kind, detail, "The program")
         }
-        blood.eval.Gap { what } => fail Wrong { text: gap("The program", what) }
-        Wrong { text } => fail Wrong { text }
+        blood.eval.Gap { what } => fail wrong(gap_code(what), gap("The program", what))
+        Wrong { text, diagnostics } => fail Wrong { text, diagnostics }
     }
 }
 
 /// Comes back to the host with a question. `steps` are those since the last start.
-fn asks(mut run: Run, move question: str, steps: u64) -> Outcome fails { Wrong } {
-    if run.answered >= run.limits.questions { fail Wrong { text: "The program asked more than ${run.limits.questions} questions." } }
+fn asks(mut run: Run, move question: Question, steps: u64) -> Outcome fails { Wrong } {
+    if run.answered >= run.limits.questions { fail wrong("questions", "The program asked more than ${run.limits.questions} questions.") }
     run.left = if steps < run.left { run.left - steps } else { 1 }
     run.asked = .Some(question.clone())
-    .Asks(question)
+    match question { .Ask(text) => .Asks(text), .Call(c) => .Calls(c) }
+}
+
+/// Fails when the program stopped because the host's answer to a call isn't JSON of what the call returns.
+fn misanswered(m: compiler.BirModule, seen: blood.eval.TraceCapture) fails { Broken } {
+    for frame in seen.frames {
+        if !name_of(m, frame.func).starts_with("host:host.misanswered") { continue }
+        for slot in frame.slots {
+            if slot.value.starts_with(CALLED) { fail Broken { at: "the host's answer to ${slot.value[CALLED.len()..slot.value.len()]} isn't JSON of what it returns" } }
+        }
+        fail Broken { at: "the host's answer to a call isn't JSON of what it returns" }
+    }
+}
+
+/// The code of a `gap`.
+fn gap_code(what: str) -> str { if what.contains("byte cap") || what.contains("alloc") { "memory" } else { "unsupported" } }
+
+/// A trap, as text and as data: at the first place on the way there that has one.
+fn trapped(run: Run, m: compiler.BirModule, seen: blood.eval.TraceCapture, kind: compiler.BirTrapKind, detail: str, who: str) -> Wrong {
+    let text = failure(run, m, seen, kind, detail, who)
+    let code = match kind {
+        .StepBudgetExceeded => "steps"
+        .HostDepthLimit => "stack"
+        .HeapBudgetExceeded | .HostMemoryLimit | .ArenaOutOfMemory => "memory"
+        _ => compiler.trap_name(kind)
+    }
+    for frame in seen.frames {
+        let .Some(def) = run.checked.names.get_cloned(name_of(m, frame.func)) else { continue }
+        let .Some(place) = run.checked.sites.context(def) else { continue }
+        let .Some(at) = blood.diag.resolve_store_site(place, .Expr { id: frame.origin }) else { continue }
+        return Wrong { text: text.clone(), diagnostics: [Diagnostic { file: at.span.path.clone(), line: at.loc.line, column: at.loc.col, code, message: text.clone() }] }
+    }
+    wrong(code, text)
 }
 
 /// Why the interpreter gave up on `who`.
@@ -150,11 +225,62 @@ priv fn name_of(m: compiler.BirModule, func: u32) -> str {
     ""
 }
 
+/// Refuses a call from a function of one of the program's packages to one of another that isn't in its `deps`:
+/// `only_deps` sees only the names that the source writes, and not a method of a value that came from
+/// elsewhere. The compiler has resolved every call here, so this sees all of them but those through a
+/// function value, which needs a name to be made. A generic function made for a package's types may call
+/// that package: it does so through what its type parameters are bound by, which it names.
+fn only_calls(program: Program, m: compiler.BirModule) fails { Wrong } {
+    let index = blood.eval.eval_callees(m)
+    for f in 0..m.functions.len() {
+        let caller = name_of(m, f.to_u32())
+        let mine = [p.clone() for p in program.packages if caller.starts_with("${p.name}:")]
+        if mine.is_empty() { continue }
+        let p = mine[0]
+        for block in m.functions[f].function.blocks {
+            for inst in block.insts {
+                let .Call { callee, .. } = inst.op else { continue }
+                if callee.to_u64() >= index.len() { continue }
+                let .Some(g) = index[callee.to_u64()] else { continue }
+                let called = name_of(m, g)
+                let parts = called.split(":")
+                if parts.len() < 2 { continue }
+                let pkg = parts[0]
+                // A generic function of `p`, made for the types of a package that uses `p`, calls what they have.
+                if pkg == p.name || pkg == "std" || p.deps.contains(pkg) || uses(program, pkg, p.name) { continue }
+                fail wrong("undeclared_dep", "`${caller[p.name.len() + 1..caller.len()]}` calls `${parts[1]}`, but `$pkg` isn't in the `deps` of the package `${p.name}`.")
+            }
+        }
+    }
+}
+
+/// Whether the package `user` has `used` in its `deps`, or in those of a package in its `deps`, and so on.
+priv fn uses(program: Program, user: str, used: str) -> bool {
+    let seen: Vec<str> = []
+    let next: Vec<str> = [user.clone()]
+    while next.len() > 0 {
+        let name = next.pop() ?? break
+        if seen.contains(name) { continue }
+        seen.push(name.clone())
+        for p in program.packages {
+            if p.name != name { continue }
+            if p.deps.contains(used) { return true }
+            for d in p.deps { next.push(d.clone()) }
+        }
+    }
+    false
+}
+
 /// What a program that stopped in `host`'s `unknown` wants to know.
-fn question(m: compiler.BirModule, seen: blood.eval.TraceCapture) -> Option<str> {
+fn question(m: compiler.BirModule, seen: blood.eval.TraceCapture) -> Option<Question> {
     if seen.frames.is_empty() || name_of(m, seen.frames[0].func) != "host:host.unknown" { return .None }
     for slot in seen.frames[0].slots {
-        if slot.value.starts_with(ASKED) { return .Some(slot.value[ASKED.len()..slot.value.len()].clone()) }
+        if slot.value.starts_with(ASKED) { return .Some(.Ask(slot.value[ASKED.len()..slot.value.len()].clone())) }
+        if slot.value.starts_with(CALLED) {
+            let rest = slot.value[CALLED.len()..slot.value.len()]
+            let at = rest.find("\n") ?? continue
+            return .Some(.Call(Call { op: rest[0..at].clone(), args: rest[at + 1..rest.len()].clone() }))
+        }
     }
     .None
 }
@@ -200,9 +326,9 @@ fn failure(run: Run, m: compiler.BirModule, seen: blood.eval.TraceCapture, kind:
         let shown = run.checked.shown.contains(def.pkg)
         if blood.diag.resolve_store_site(place, .Expr { id: frame.origin }) is .Some(at) {
             text.push(" at ${blood.diag.format_resolved_location(at)}")
-            for (name, source) in run.checked.sources {
+            for (path, source) in run.checked.sources {
                 let lines = source.split("\n")
-                if shown && name == def.pkg && at.loc.line >= 1 && at.loc.line <= lines.len() { text.push("\n${at.loc.line} | ${lines[at.loc.line - 1]}") }
+                if shown && path == at.span.path && at.loc.line >= 1 && at.loc.line <= lines.len() { text.push("\n${at.loc.line} | ${lines[at.loc.line - 1]}") }
             }
         } else {
             // A broken `requires` has no line in the function that has it: its own text says it.

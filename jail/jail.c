@@ -25,6 +25,7 @@
 #include <sys/resource.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 #if defined(__x86_64__)
@@ -35,7 +36,7 @@
 #error "the filter knows x86-64 and arm64"
 #endif
 
-struct jail_limits jail_limits = {1, 25, 1100000000, 1048576, 100000};
+struct jail_limits jail_limits = {1, 25, 1100000000, 1048576, 100000, 0};
 
 int jail_inside = 0;
 
@@ -43,6 +44,14 @@ enum { MOST = 64, LINE = 8192, BIGGEST = 64 << 20 };
 static struct { pid_t pid; char out[LINE]; } job[MOST];
 static uint8_t *held;   // What jail_read gives: the program, then the answers.
 static size_t held_size;
+
+// When the parts of a request ended, for `times`: the server took it, the process began, it had read the program,
+// it was locked in, the program was checked. In the process, `named` is where it writes.
+enum { TAKEN, BEGUN, READ, LOCKED, CHECKED, MARKS };
+static struct timespec marks[MARKS];
+static char named[LINE];
+static void mark(int at) { if (jail_limits.times) clock_gettime(CLOCK_MONOTONIC, &marks[at]); }
+static double since(int from, const struct timespec *to) { return (to->tv_sec - marks[from].tv_sec) * 1e3 + (to->tv_nsec - marks[from].tv_nsec) / 1e6; }
 
 static void fail(const char *what) { fprintf(stderr, "jail: %s: %s\n", what, strerror(errno)); _exit(70); }
 
@@ -113,10 +122,13 @@ static void settle(char *program, char *out, char *in, pid_t parent) {
     if (k <= 0) fail(program);
     held_size += k;
   }
+  mark(READ);
+  snprintf(named, sizeof named, "%s", out);
   move_to(out, O_WRONLY | O_CREAT | O_TRUNC, 1);
   move_to(in, O_RDONLY, 0);
   if (syscall(SYS_close_range, 3, ~0U, 0)) for (int k = 3; k < 1024; k++) close(k);
   lock_in();
+  mark(LOCKED);
 }
 
 static void on_child(int s) { (void)s; }
@@ -158,8 +170,9 @@ uint64_t jail_next(void) {
       if (parts < 2) { fprintf(stderr, "jail: a request is PROGRAM OUT [IN]\n"); continue; }
       int i = 0;
       while (job[i].pid) i++;
+      mark(TAKEN);
       pid_t p = fork();
-      if (p == 0) { sigprocmask(SIG_SETMASK, &usual, NULL); settle(program, out, in, me); jail_inside = 1; return held_size; }
+      if (p == 0) { mark(BEGUN); sigprocmask(SIG_SETMASK, &usual, NULL); settle(program, out, in, me); jail_inside = 1; return held_size; }
       if (p < 0) { printf("%s exit 70\n", out); fflush(stdout); continue; }
       job[i].pid = p;
       strcpy(job[i].out, out);
@@ -194,8 +207,21 @@ uint64_t jail_tokens(void) { return jail_limits.tokens; }
 
 void jail_read(uint8_t *out, size_t n) { memcpy(out, held, n < held_size ? n : held_size); }
 
+// The program is checked: the rest is running it.
+void jail_checked(void) { mark(CHECKED); }
+
 void jail_say(uint32_t code, const char *text, size_t n) {
   char head[32];
+  // An answer ends the process, but for a question (3) or a call (5). Its time includes waiting for answers.
+  if (jail_limits.times && jail_inside && code != 3 && code != 5) {
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    char line[LINE + 160];
+    int k = snprintf(line, sizeof line, "inblood times %s: fork %.1f read %.1f jail %.1f check %.1f run %.1f ms\n", named,
+                     since(TAKEN, &marks[BEGUN]), since(BEGUN, &marks[READ]), since(READ, &marks[LOCKED]),
+                     since(LOCKED, marks[CHECKED].tv_sec ? &marks[CHECKED] : &now), marks[CHECKED].tv_sec ? since(CHECKED, &now) : 0.0);
+    if (k > 0 && write(2, line, k < (int)sizeof line ? k : (int)sizeof line - 1) < 0) {}
+  }
   say_all(head, snprintf(head, sizeof head, "%u %zu\n", code, n));
   say_all(text, n);
 }
