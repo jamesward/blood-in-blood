@@ -29,6 +29,7 @@ clang --target=wasm32-unknown-unknown -O2 -Wno-everything -fno-builtin -c "$here
 # as a native thread does: Blood's 1 MB ran out while checking a program with a task (issue 8). It's first in memory,
 # so running out of it traps, and changes nothing.
 printf '#!/bin/sh\nexec wasm-ld-18 "$@" --max-memory=%s --export=__stack_pointer -z stack-size=8388608 "%s/work/stubs.o"\n' "$((${MEMORY:-2048} << 20))" "$here" >"$here/work/ld.sh"; chmod +x "$here/work/ld.sh"
-# The demo page's highlighter: bloodstain, its own package, since it needs none of the compiler.
-(cd "$here/stain" && blood pkg fetch && BLOOD_WASM_LD=wasm-ld-18 blood build stain --target wasm32-unknown-unknown --emit cdylib -o "$here/work/stain.wasm")
+# The demo page's highlighter: bloodstain, its own package, since it needs none of the compiler. A store in BLOOD_DB
+# belongs to one workspace, the compiler's, so stain has one of its own beside it.
+(cd "$here/stain" && if [ -n "${BLOOD_DB:-}" ]; then export BLOOD_DB="$BLOOD_DB-stain"; fi && blood pkg fetch && BLOOD_WASM_LD=wasm-ld-18 blood build stain --target wasm32-unknown-unknown --emit cdylib -o "$here/work/stain.wasm")
 BLOOD_WASM_LD="$here/work/ld.sh" blood build wasm --target wasm32-unknown-unknown --emit cdylib -o "$here/work/inblood.wasm"
