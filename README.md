@@ -44,7 +44,7 @@ NATIVE=1 ./build.sh
 
 | Needs | |
 |---|---|
-| Blood 0.0.27, git, Python 3, Clang | always |
+| Blood 0.0.28, git, Python 3, Clang | always |
 | `wasm-ld-18` | for WebAssembly. `NO_WASM=1` leaves it out |
 | Linux | for the native server. Without `NATIVE=1` it's left out |
 | 16 GB of memory, about 12 minutes | 8 minutes without the native server |
@@ -307,7 +307,7 @@ An error shows source lines and values only of the entry's package, `main`, and 
 These hold for every way of running it:
 
 - **Capabilities:** Blood's checker refuses a package that uses what it wasn't given, and a program's packages are given nothing but the `Clock` that a host may give their tests, which the interpreter has nothing behind. It refuses `needs` only on an entry that isn't named `main`, and nobody provides them anyway, so `inblood` refuses an entry with any `needs`, parameters or type parameters, but those that the layers you provide answer.
-- **Packages:** every name that the compiler bound is checked against `deps`, and every call that it resolved. `inblood` does this itself, as Blood 0.0.27 checks the names in a function's body but not those in a type or a signature, nor the methods of a value.
+- **Packages:** every name that the compiler bound is checked against `deps`, and every call that it resolved. `inblood` does this itself, as Blood 0.0.28 checks the names in a function's body but not those in a type or a signature, nor the methods of a value.
 - **The interpreter:** it runs the program's code as data. No machine code is made from it.
 - **Sizes:** a program's source may have 1 MB and 100,000 tokens unless you allow more, from JavaScript up to 64 MB, and its result and each question 64 MB.
 - **Limits:** 400 million steps, 20 million allocations and 256 MB, and as many questions as you allow. From JavaScript `steps`, `allocations` and `heap` set others, and from Blood your own `Limits`. They don't cover checking the source, or all of the interpreter's own memory. Around those, from outside: in the native server the time and memory of its process, and in WebAssembly the module's 2 GB, and the time that `InbloodWorker` allows. The Blood library has only the size of the program.
@@ -322,7 +322,7 @@ Limit time and memory from outside too, as you would for any program that you do
 
 ## Limits of this version
 
-- It's tied to Blood 0.0.27. `open.sh` makes five private functions of the compiler public, and adds a line to each of two functions of its tracing.
+- It's tied to Blood 0.0.28. `open.sh` makes six private functions of the compiler public, and adds a line to each of two functions of its tracing.
 - Tasks run one after another, with `std.tasks.Tasks.Deterministic`: threads need a capability. A program with tasks takes about 3 s longer in WebAssembly, to check that part of the standard library for it.
 - A program returns a `str`, and questions are `str`. Calls of the layers that you provide cross as JSON.
 - An entry takes no arguments, and a program runs once: it keeps nothing between runs.
