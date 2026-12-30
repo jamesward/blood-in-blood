@@ -57,7 +57,7 @@ fn declared(program: Program, decls: Vec<blood.drive.V2Decl>, sites: blood.drive
     for d in decls {
         if !d.is_test || !(d.name.pkg == program.entry_package || program.shown.contains(d.name.pkg)) { continue }
         let id = ids.get_cloned(d.name) ?? fail Broken { at: "test" }
-        let meta = blood.drive.k2_test_meta(mut owner, id, d.name.clone()) ?? fail Broken { at: "test" }
+        let meta = blood.drive.k2_test_meta(mut owner, id, d.name) ?? fail Broken { at: "test" }
         let skip: Option<str> = if meta is .Some(m) { m.skip.clone() } else { .None }
         let place = sites.context(d.name) ?? fail Broken { at: "test" }
         let anchor = place.anchor ?? fail Broken { at: "test" }

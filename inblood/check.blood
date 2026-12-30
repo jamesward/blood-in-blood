@@ -242,10 +242,10 @@ priv fn first(program: Program) -> First needs { std.sys.Fs, std.sys.Process } f
 }
 
 /// Checks what the store doesn't have yet. `prefix` is the library, for a store that's empty.
-priv fn round(mut state: blood.query.ResidentState, move owner: blood.store_v2.Session, program: Program, mounted: Mounted, move prefix: Option<blood.store_v2.StdGenesis>) -> Checked needs { std.sys.Fs, std.sys.Process } fails { Wrong, std.sys.IoError, blood.store_v2.DiskFault, blood.query.QueryFault, Broken, blood.eval.Gap } {
-    sized(program)?
-    if program.packages.any({ p => p.name == ROOT }) { fail wrong("name", "A package can't be named `$ROOT`: the name is taken.") }
-    let (program, root) = rooted(program)?
+priv fn round(mut state: blood.query.ResidentState, move owner: blood.store_v2.Session, given: Program, mounted: Mounted, move prefix: Option<blood.store_v2.StdGenesis>) -> Checked needs { std.sys.Fs, std.sys.Process } fails { Wrong, std.sys.IoError, blood.store_v2.DiskFault, blood.query.QueryFault, Broken, blood.eval.Gap } {
+    sized(given)?
+    if given.packages.any({ p => p.name == ROOT }) { fail wrong("name", "A package can't be named `$ROOT`: the name is taken.") }
+    let (program, root) = rooted(given)?
     let std_meta = std_meta_of()
     let pkgs: Vec<blood.PkgMeta> = [std_meta, user_package("host", [], [])]
     let names: Map<blood.PackageId, str> = Map.new()
@@ -390,8 +390,8 @@ priv fn rejected(mut cs: blood.query.QuerySession, sites: blood.drive.ImportSite
     std.text.join(messages, "\n")
 }
 
-/// Checks the tests of `ids` each as a root of its own, and refuses those that the compiler says are refused for one
-/// cause alone, with what it said of that cause, as `blood test` does. Returns the tests that it can't tell of.
+/// Checks the tests of `ids` each as a root of its own, and refuses those that the compiler says are refused for these
+/// causes alone, with what it said of them, as `blood test` does. Returns the tests that it can't tell of.
 priv fn settle(owner: blood.store_v2.Session, asked: Asked, sites: blood.drive.ImportSites, ids: Vec<blood_core.DefId>, mut refused: Map<blood_core.DefId, str>) -> Vec<blood_core.DefId> needs { std.sys.Fs, std.sys.Process } fails { blood.query.QueryFault, Broken } {
     let req = asked.of([blood.query.member_product(id, .Test) for id in ids], .None)
     // The compiler says what refuses a test only of an index of all.
@@ -404,19 +404,29 @@ priv fn settle(owner: blood.store_v2.Session, asked: Asked, sites: blood.drive.I
         let .Some(id) = issue.member_id() else { return ids.clone() }
         if !causes.contains(id) { causes.push(id) }
     }
+    let attrs = cs.member_refusal_causes(ids.view_of(), causes.view_of())
+    if attrs.len() != ids.len() { return ids.clone() }
     let unsure: Vec<bool> = [false for _ in ids]
-    for cause in causes {
-        let attrs = cs.member_refusal_causes(ids.view_of(), cause)
-        if attrs.len() != ids.len() { return ids.clone() }
-        if !attrs.any({ a => a is .Refused }) { for k in 0..ids.len() { if attrs[k] is .Incomplete { unsure[k] = true } }; continue }
-        // The messages of the issues of this cause alone.
-        let all = std.mem.replace(mut cs.result.issues, [i.clone() for i in cs.result.issues if i.member_id() is .Some(m) && m == cause])
-        let text = try rejected(mut cs, sites)
-        cs.result.issues = move all
-        let said = text?
-        for k in 0..ids.len() {
-            match attrs[k] { .Refused => { refused.insert(ids[k], said.clone()) }, .Incomplete => unsure[k] = true, .CleanOrUnblocked => () }
+    // What the compiler said of each set of causes, once.
+    let said: Vec<(Vec<u32>, str)> = []
+    for k in 0..ids.len() {
+        let .Refused(xs) = attrs[k] else { if attrs[k] is .Incomplete { unsure[k] = true }; continue }
+        if xs.is_empty() { unsure[k] = true; continue }
+        let known: Option<str> = for (set, text) in said { if set == xs { break .Some(text.clone()) } } else { .None }
+        let text = match known {
+            .Some(text) => text
+            .None => {
+                // The messages of the issues of these causes alone.
+                let mine: Vec<blood_core.DefId> = [causes[x.to_u64()] for x in xs]
+                let all = std.mem.replace(mut cs.result.issues, [i.clone() for i in cs.result.issues if i.member_id() is .Some(m) && mine.contains(m)])
+                let text = try rejected(mut cs, sites)
+                cs.result.issues = move all
+                let text = text?
+                said.push((xs.clone(), text.clone()))
+                text
+            }
         }
+        refused.insert(ids[k], text)
     }
     [ids[k] for k in 0..ids.len() if unsure[k] && !refused.contains(ids[k])]
 }
@@ -512,8 +522,7 @@ priv fn dotted(name: str) -> bool {
         if part == "" { return false }
         for i in 0..part.len() {
             let b = part.byte(i)
-            let letter = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '_'
-            if !letter && !(i > 0 && b >= '0' && b <= '9') { return false }
+            if !std.text.is_ascii_alpha(b) && b != '_' && !(i > 0 && std.text.is_ascii_digit(b)) { return false }
         }
     }
     true
