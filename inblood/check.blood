@@ -73,6 +73,9 @@ pub struct Program {
     tokens: u64 = 100_000
     /// How far it may run, for a host that takes it packed: `Checked.started` starts it with these.
     limits: Limits = Limits {}
+    /// Whether the entry runs again each time it ends, as a game's turns: checked once, then started over with no
+    /// answers for as long as the host answers it, each turn with `limits` of its own. Only the native server has it.
+    turns: bool = false
 }
 
 /// What the program did wrong, for its author: as text, and as data in `diagnostics`, which `Wrong.data` has
@@ -92,7 +95,14 @@ pub struct Checked {
     /// The packages whose source and values an error may show.
     priv shown: Vec<str>
     priv work: Work
+    priv turns: bool = false
+    /// Of an entry's module, made once: what each call calls, and where `host` keeps its answers.
+    priv index: Vec<Option<u32>> = []
+    priv holes: Vec<Hole> = []
 }
+
+/// Whether it runs again each time it ends: `Program.turns`.
+pub fn Checked.turns(c: Checked) -> bool { c.turns }
 
 /// What `module` is entered for.
 priv enum Work { Entry, Tests { cases: Vec<Case>, gaps: Vec<(u32, str)> } }
@@ -116,13 +126,14 @@ priv fn file_unit(name: str, path: str, source: str) -> blood.ingest.DeltaOp {
 /// its source, packed as `pack` does. The entry is `main.run` in `main`. `/shown` among those it may use
 /// puts the package in `shown`, `/tests` makes the goal the program's tests, `/test_cap:Clock` gives its
 /// tests `TestCap.Clock`, and `/provide:LAYER` puts `LAYER` in its `provides`. One with `/file:PATH` beside its name
-/// is another file of the package before it of that name. `/steps:N`, `/pieces:N`, `/heap:N` and `/questions:N` beside
+/// is another file of the package before it of that name. `/turns` beside any name sets `turns`. `/steps:N`, `/pieces:N`, `/heap:N` and `/questions:N` beside
 /// any name set those of its `limits`.
 pub fn Program.unpacked(packed: [u8]) -> Program fails { Broken } {
     let packages: Vec<Package> = []
     let shown: Vec<str> = []
     let goal = Goal.Entry
     let limits = Limits {}
+    let turns = false
     for (head, source) in unpack(packed)? {
         let words = head.split(" ")
         if words.len() == 2 && words[1].starts_with(FILE) {
@@ -137,6 +148,7 @@ pub fn Program.unpacked(packed: [u8]) -> Program fails { Broken } {
         for i in 1..words.len() {
             if words[i] == SHOWN { shown.push(words[0].clone()) }
             else if words[i] == TESTS { goal = .Tests }
+            else if words[i] == TURNS { turns = true }
             else if words[i].starts_with(TEST_CAP) { test_caps.push(TestCap.named(words[i][TEST_CAP.len()..words[i].len()]) ?? fail Broken { at: "test_caps" }) }
             else if words[i].starts_with(PROVIDE) { provides.push(words[i][PROVIDE.len()..words[i].len()].clone()) }
             else if limited(mut limits, words[i])? { () }
@@ -144,7 +156,7 @@ pub fn Program.unpacked(packed: [u8]) -> Program fails { Broken } {
         }
         packages.push(Package { name: words[0].clone(), source: std.text.from_utf8_lossy(source), deps, test_caps, provides })
     }
-    Program { packages, goal, shown, limits }
+    Program { packages, goal, shown, limits, turns }
 }
 
 /// Sets one of `limits` when `word` is one, as `/steps:1000`.
@@ -159,6 +171,7 @@ priv fn limited(mut limits: Limits, word: str) -> bool fails { Broken } {
 
 priv const SHOWN: str = "/shown"
 priv const TESTS: str = "/tests"
+priv const TURNS: str = "/turns"
 priv const TEST_CAP: str = "/test_cap:"
 priv const PROVIDE: str = "/provide:"
 priv const FILE: str = "/file:"
@@ -323,7 +336,9 @@ priv fn round(mut state: blood.query.ResidentState, move owner: blood.store_v2.S
         let module = link_test_main(closed)?
         only_calls(program, module)?
         cs.into_resident(mut state)
-        return Checked { limits: program.limits, sources, module: .Some(module), sites, names: known, shown, work: .Entry }
+        let index = blood.eval.eval_callees(module)
+        let holes = holes_of(module)
+        return Checked { limits: program.limits, sources, module: .Some(module), sites, names: known, shown, work: .Entry, turns: program.turns, index, holes }
     }
     // As `blood test` does, a test that doesn't compile is refused, and the others run.
     let cs = blood.query.QuerySession.check(owner.clone(), asked.cohort([id for t in tests if t.todo is .Run(id)]))?

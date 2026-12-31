@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { Inblood, InbloodWorker, MOST, PROGRAM, RENEW, SECONDS, TEST_CAPS, TOKENS, Wrong } from './inblood.mjs'
-import { Native } from './native.mjs'
+import { Native, NativeTurns } from './native.mjs'
 
 const at = (path) => new URL('../' + path, import.meta.url)
 const native = process.env.ENGINE === 'native', worker = process.env.ENGINE === 'worker'
@@ -732,4 +732,45 @@ test("the blood bank's main can't forge a bag, or ask the host", async () => {
     program.main.source = program.main.source.replace(line, line.slice(3))
     await wrong(program, why)
   }
+})
+
+const turns = (source, options) => new NativeTurns(at('work/native').pathname, at('work/library.pack').pathname, body('""'), main(source), options)
+const doubles = 'namespace main\npub fn main.run() -> str {\n    let n = std.num.parse_u64(host.ask("n")) catch { _ => 0 }\n    assert n != 7\n    let k: u64 = 0\n    while k < n { k += 1 }\n    "${n * 2}"\n}\n'
+
+test('a program with turns runs its entry again for each, checked once', { skip: !native }, async () => {
+  const game = turns(doubles)
+  try {
+    assert.equal(await game.turn(() => '1'), '2')
+    const started = performance.now()
+    for (let n = 10; n < 110; n++) assert.equal(await game.turn(() => String(n)), String(2 * n))
+    // Far less than checking it each time.
+    const each = (performance.now() - started) / 100
+    if (process.env.INBLOOD_SAY_TIMES) console.log(`a turn took ${each.toFixed(1)} ms`)
+    assert(each < 50, `a turn took ${each} ms`)
+  } finally { game.close() }
+})
+
+test("a turn that's wrong is followed by the next", { skip: !native }, async () => {
+  const game = turns(doubles)
+  try {
+    await assert.rejects(game.turn(() => '7'), (e) => e instanceof Wrong && e.message.includes('assert'))
+    assert.equal(await game.turn(() => '3'), '6')
+  } finally { game.close() }
+})
+
+test('each turn has its own steps', { skip: !native }, async () => {
+  const game = turns(doubles, { steps: 200_000 })
+  try {
+    for (let n = 0; n < 5; n++) assert.equal(await game.turn(() => '1000'), '2000')
+    await assert.rejects(game.turn(() => '10000000'), (e) => e instanceof Wrong && e.message.includes('steps'))
+    assert.equal(await game.turn(() => '1000'), '2000')
+  } finally { game.close() }
+})
+
+test("a program with turns that doesn't check says why, and its process ends", { skip: !native }, async () => {
+  const game = turns('namespace main\npub fn main.run() -> str { nothing }\n')
+  try {
+    await assert.rejects(game.turn(() => ''), (e) => e instanceof Wrong && e.message.includes('nothing'))
+    await assert.rejects(game.turn(() => ''), (e) => !(e instanceof Wrong) && e.message.includes('ended'))
+  } finally { game.close() }
 })

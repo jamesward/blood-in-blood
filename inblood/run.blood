@@ -126,27 +126,79 @@ pub fn Run.answer(mut run: Run, answer: str) {
 
 /// Runs the program from its start to its end or to a question without an answer.
 pub fn Run.go(mut run: Run) -> Outcome fails { Wrong, Broken } {
-    let .Some(m) = run.checked.module.clone() else { return Outcome.Tested(unrun(run.checked.work)?) }
-    put_answers(mut m, run.known, run.texts)?
-    if run.checked.work is .Tests { return go_tests(mut run, m)? }
+    if run.checked.work is .Tests {
+        let .Some(m) = run.checked.module.clone() else { return Outcome.Tested(unrun(run.checked.work)?) }
+        put_answers(mut m, run.known, run.texts)?
+        return go_tests(mut run, m)?
+    }
+    // The module is the run's own, so the answers go into it where they are, and nothing is copied.
+    let taken = std.mem.replace(mut run.checked.module, .None)
+    let .Some(m) = move taken else { fail Broken { at: "module" } }
+    let went = entry_go(mut run, mut m)
+    run.checked.module = .Some(move m)
+    match went { .Out(o) => o, .Wrong(w) => fail w, .Broken(b) => fail b }
+}
+
+/// Starts it over for another turn, with no answers and all its limits: `Program.turns`.
+pub fn Run.over(mut run: Run) {
+    run.left = run.limits.steps
+    run.known = ""
+    run.texts = ""
+    run.asked = .None
+    run.answered = 0
+}
+
+priv enum Went { Out(Outcome), Wrong(Wrong), Broken(Broken) }
+
+/// Where `host` keeps its questions (`known`) or their answers.
+pub struct Hole { f: u64, b: u64, i: u64, known: bool }
+
+/// Each of `host`'s strings of questions and answers in `m`.
+pub fn holes_of(m: compiler.BirModule) -> Vec<Hole> {
+    let out: Vec<Hole> = []
+    for f in 0..m.functions.len() {
+        for b in 0..m.functions[f].function.blocks.len() {
+            for i in 0..m.functions[f].function.blocks[b].insts.len() {
+                if m.functions[f].function.blocks[b].insts[i].op is .StrConst { value, .. } && (value == KNOWN || value == TEXTS) {
+                    // Another package may have the same text, to read what isn't its own.
+                    if name_of(m, f.to_u32()) != (if value == KNOWN { "host:host.known" } else { "host:host.texts" }) { continue }
+                    out.push(Hole { f, b, i, known: value == KNOWN })
+                }
+            }
+        }
+    }
+    out
+}
+
+priv fn entry_go(mut run: Run, mut m: compiler.BirModule) -> Went {
+    for h in run.checked.holes {
+        if m.functions[h.f].function.blocks[h.b].insts[h.i].op is .StrConst { dst, .. } {
+            m.functions[h.f].function.blocks[h.b].insts[h.i].op = .StrConst { dst, value: if h.known { run.known.clone() } else { run.texts.clone() } }
+        }
+    }
+    if run.checked.holes.len() < 2 && run.known != "" { return .Broken(Broken { at: "answers" }) }
     let heap = blood.eval.heap_new()
     // As tests have it: a program that reads which system it's on, as `std.json` does, is told the host's.
     let how = blood.eval.EvalRun { budget: blood.eval.Budget { max_steps: run.left, max_allocs: run.limits.pieces, max_bytes: run.limits.bytes }, target_os: blood.runner.vm_target_os(blood.drive_core.host_target_triple()) }
     let seen = blood.eval.TraceCapture { keep_frames: true }
-    let index = blood.eval.eval_callees(m)
-    try {
-        let value = blood.eval.eval_run_traced_seeded(m, index, m.entry, [], mut heap, how, mut seen, blood.eval.FIBER_SEED)?.value
+    let r = try {
+        let value = blood.eval.eval_run_traced_seeded(m, run.checked.index, m.entry, [], mut heap, how, mut seen, blood.eval.FIBER_SEED)?.value
         if !(value is .Str || value is .StrRef) { fail wrong("entry", "The entry must return a `str`.") }
         Outcome.Done(blood.eval.heap_str_to_owned(heap, value)?)
     } catch {
         blood.eval.Trap { kind, steps, detail, .. } => {
-            if question(m, seen) is .Some(q) { return asks(mut run, move q, steps)? }
-            misanswered(m, seen)?
-            fail trapped(run, m, seen, kind, detail, "The program")
+            if question(m, seen) is .Some(q) { return asked(mut run, move q, steps) }
+            if (try misanswered(m, seen)).err() is .Some(b) { return .Broken(b) }
+            return .Wrong(trapped(run, m, seen, kind, detail, "The program"))
         }
-        blood.eval.Gap { what } => fail wrong(gap_code(what), gap("The program", what))
-        Wrong { text, diagnostics } => fail Wrong { text, diagnostics }
+        blood.eval.Gap { what } => return .Wrong(wrong(gap_code(what), gap("The program", what)))
+        Wrong { text, diagnostics } => return .Wrong(Wrong { text, diagnostics })
     }
+    .Out(r)
+}
+
+priv fn asked(mut run: Run, move q: Question, steps: u64) -> Went {
+    match try asks(mut run, move q, steps) { .Ok(o) => .Out(o), .Err(w) => .Wrong(w) }
 }
 
 /// Comes back to the host with a question. `steps` are those since the last start.

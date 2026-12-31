@@ -178,6 +178,25 @@ Checking is most of a request, whatever the program is, even one that's the same
 - It runs on x86-64 and is written for arm64 too, where nobody has tried it. Some hosts don't let a process lock itself in, and then the server runs no program at all. `jail/test.sh` tells whether yours does, and needs only Clang.
 - `js/native.mjs` is for Node. For a host in another language, [`jail/jail.c`](jail/jail.c) describes the protocol: lines on standard input, and files or named pipes. The server takes the limits as arguments: `native LIBRARY.pack BASE.pack [JOBS [SECONDS [MEGABYTES [BYTES [TOKENS]]]]]`.
 
+### Turns
+
+A program can stay, as a game does: checked once, and then its entry runs again each time it ends, for as long as the host answers it. Each run is a *turn*, from the entry's start, with no answers but those it's given, and with `steps`, `allocations` and `heap` of its own. What a turn keeps for the next, such as a game's state, the host gives it as an answer, so the host can keep it, look at it, and give it to another version of the program.
+
+```js
+import { NativeTurns } from './js/native.mjs'
+
+const counter = { main: { source: 'namespace main\npub fn main.run() -> str { "${(std.num.parse_u64(host.ask("n")) ?? 0) + 1}" }\n', deps: ['host'] } }
+const game = new NativeTurns('work/native', 'work/library.pack', counter, counter, { seconds: 600, steps: 1_000_000 })
+let n = '0'
+for (let i = 0; i < 3; i++) n = await game.turn(() => n)   // '1', '2', '3'
+game.close()
+```
+
+- The process talks on the server's own standard input and output: the request is `PROGRAM - -` (`jail/jail.c`), and the server takes no other while it lives. `/turns` in a packed program, beside any package's name, makes it a program of turns (`Program.turns`).
+- A turn that's wrong says so, and the next one starts. A program that doesn't check ends its process.
+- The process lasts `seconds`, checking included, and then `turn` fails: make a new one.
+- A turn of the program in the test `a program with turns runs its entry again for each, checked once`, which asks once, so that it runs from its start twice, takes 0.4 ms on the laptop above.
+
 ## From Blood
 
 ```blood

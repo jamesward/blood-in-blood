@@ -3,8 +3,8 @@ namespace native;
 
 /// Checks the program `base`, and then waits for others: each runs in a process of its own, from which
 /// this returns. What it says has the codes of `inblood_step` in wasm/exports.blood, and 6 before 2: what's wrong as
-/// data, as `inblood.Wrong.data_json` has it. False when it
-/// never got to where it waits.
+/// data, as `inblood.Wrong.data_json` has it. A program with `turns` runs again each time it ends, and a turn that's
+/// wrong says so and is followed by the next. False when it never got to where it waits.
 @export("native_serve")
 pub fn native_serve(library: [u8], base: [u8]) -> bool needs { jail.C } {
     provide { inblood.Next.Jailed } {
@@ -13,22 +13,33 @@ pub fn native_serve(library: [u8], base: [u8]) -> bool needs { jail.C } {
             // For the times of a request, when the host asks for them.
             jail.C.checked()
             let run = checked.started()
+            if !checked.turns() { return native.go(mut run)? }
             loop {
-                match run.go()? {
-                    .Done(text) => { jail.say(1, text); return true }
-                    .Tested(reports) => { jail.say(1, inblood.reports_json(reports)); return true }
-                    .Asks(question) => { jail.say(3, question); run.answer(jail.hear()) }
-                    .Calls(call) => { jail.say(5, call.said()); run.answer(jail.hear()) }
-                }
+                let _ = native.go(mut run) catch { inblood.Wrong { text, diagnostics } => { native.wrong(inblood.Wrong { text, diagnostics }); false }, e => fail e }
+                run.over()
             }
         } catch {
-            inblood.Wrong { text, diagnostics } => {
-                // What's wrong as data, then as text.
-                jail.say(6, inblood.Wrong { text: text.clone(), diagnostics }.data_json())
-                jail.say(2, text)
-            }
+            inblood.Wrong { text, diagnostics } => native.wrong(inblood.Wrong { text, diagnostics })
             inblood.Broken { at } => jail.say(4, at)
         }
     }
     true
+}
+
+/// Runs it to its end, with the host's answers.
+priv fn native.go(mut run: inblood.Run) -> bool needs { jail.C } fails { inblood.Wrong, inblood.Broken } {
+    loop {
+        match run.go()? {
+            .Done(text) => { jail.say(1, text); return true }
+            .Tested(reports) => { jail.say(1, inblood.reports_json(reports)); return true }
+            .Asks(question) => { jail.say(3, question); run.answer(jail.hear()) }
+            .Calls(call) => { jail.say(5, call.said()); run.answer(jail.hear()) }
+        }
+    }
+}
+
+/// What's wrong as data, then as text.
+priv fn native.wrong(w: inblood.Wrong) needs { jail.C } {
+    jail.say(6, w.data_json())
+    jail.say(2, w.text)
 }

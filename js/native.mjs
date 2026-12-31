@@ -118,3 +118,77 @@ export class Native {
 
   close() { this.server.stdin.end(); rmSync(this.dir, { recursive: true }) }
 }
+
+/**
+ * A program whose entry runs again each time it ends, as a game's turns, in a server of its own: checked once, as an
+ * edit of `base`, and then each `turn` is a run of it from its start, with its own `steps`, `allocations` and `heap`.
+ * The process talks on the server's own standard input and output (a request's `-`), and lasts `seconds`, checking
+ * included, after which `turn` fails: make a new `NativeTurns`.
+ */
+export class NativeTurns {
+  #said = Buffer.alloc(0)
+  // What the process said that nobody has taken yet, and who waits for it.
+  #heard = []
+  #waiting = []
+  #gone = ''
+
+  constructor(path, library, base, packages, { seconds = SECONDS, megabytes = 1100, program = PROGRAM, tokens = TOKENS, steps, allocations, heap } = {}) {
+    if (!(program <= MOST)) throw new Error(`a program may have at most ${MOST} bytes`)
+    this.dir = mkdtempSync(join(tmpdir(), 'inblood-'))
+    writeFileSync(join(this.dir, 'base'), packed(base))
+    writeFileSync(join(this.dir, 'program'), packed(packages, program, false, { steps, allocations, heap, turns: true }))
+    this.server = spawn(path, [library, join(this.dir, 'base'), '1', String(seconds), String(megabytes), String(program), String(tokens)], { stdio: ['pipe', 'pipe', 'inherit'] })
+    this.server.stdin.on('error', () => {})
+    this.server.on('error', (e) => this.#end(e.message))
+    this.server.on('close', () => this.#end('the server ended'))
+    this.server.stdout.on('data', (part) => { this.#said = Buffer.concat([this.#said, part]); this.#hear() })
+    this.server.stdin.write(`${join(this.dir, 'program')} - -\n`)
+  }
+
+  #end(why) {
+    this.#gone ||= why
+    for (const w of this.#waiting.splice(0)) w.reject(new Error(this.#gone))
+  }
+
+  // What the process said, a message at a time, to whoever waits.
+  #hear() {
+    for (;;) {
+      if (this.#said.subarray(0, 6).toString() === 'ready\n') { this.#said = this.#said.subarray(6); continue }
+      const line = this.#said.indexOf(10)
+      if (line < 0) { if (this.#said.length > 32) this.#end("inblood is broken: that's no reply"); return }
+      const head = this.#said.subarray(0, line).toString()
+      // The process ended: "- exit N".
+      if (head.startsWith('- ')) { this.#said = this.#said.subarray(line + 1); this.#end(`the process ended: ${head.slice(2)}`); continue }
+      const [code, size] = head.split(' ').map(Number)
+      if (!(size >= 0 && size <= MOST)) return this.#end("inblood is broken: that's no reply")
+      if (this.#said.length < line + 1 + size) return
+      const text = this.#said.subarray(line + 1, line + 1 + size).toString()
+      this.#said = this.#said.subarray(line + 1 + size)
+      const w = this.#waiting.shift()
+      if (w) w.resolve({ code, text }); else this.#heard.push({ code, text })
+    }
+  }
+
+  #next() {
+    if (this.#heard.length) return Promise.resolve(this.#heard.shift())
+    if (this.#gone) return Promise.reject(new Error(this.#gone))
+    return new Promise((resolve, reject) => this.#waiting.push({ resolve, reject }))
+  }
+
+  /** Runs one turn: `host` answers it, as `answering` takes it, and what its entry returned comes back. */
+  async turn(host) {
+    const answer = answering(host)
+    let diagnostics
+    for (;;) {
+      const { code, text } = await this.#next()
+      if (code === DONE) return text
+      if (code === DIAGNOSTICS) { diagnostics = JSON.parse(text); continue }
+      if (code === WRONG) throw new Wrong(text, diagnostics)
+      if (code !== ASKS && code !== CALLS) throw new Error(`inblood is broken: ${text}`)
+      const answered = Buffer.from(await answer(code, text))
+      this.server.stdin.write(`${answered.length}\n`); this.server.stdin.write(answered)
+    }
+  }
+
+  close() { this.server.stdin.end(); this.server.kill(); rmSync(this.dir, { recursive: true }) }
+}

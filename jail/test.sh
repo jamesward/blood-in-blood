@@ -22,4 +22,11 @@ expect hear 'signal 14' '' "$dir/never"
 echo nothing >"$dir/a"; echo open >"$dir/b"
 got=$(printf '%s\n' "$dir/a $dir/1" "$dir/b $dir/2" nonsense "$dir/none $dir/3" "$dir/a $dir/4" | "$dir/test" 2>/dev/null | sed "s#$dir/##" | sort | tr '\n' ',')
 [ "$got" = '1 exit 0,2 signal 31,3 exit 70,4 exit 0,ready,' ] && echo 'ok    many' || { echo "WRONG many: $got"; bad=1; }
+# `-`: the process says on the server's standard output and hears on its input, and the server takes no request
+# until it has ended, even one that came with the answer.
+echo hear >"$dir/h"
+got=$(printf '%s\n3\nyes%s\n' "$dir/h - -" "$dir/a $dir/5" | "$dir/test" 2>/dev/null | sed "s#$dir/##" | tr '\n' ',')
+[ "$got" = 'ready,1 3,yes- exit 0,5 exit 0,' ] && echo "ok    hear on the server's own" || { echo "WRONG hear on the server's own: $got"; bad=1; }
+got=$(printf '%s\n' "$dir/a -" | "$dir/test" 2>/dev/null | tr '\n' ',')
+[ "$got" = 'ready,1 2,hi- exit 0,' ] && echo "ok    say on the server's own" || { echo "WRONG say on the server's own: $got"; bad=1; }
 exit $bad

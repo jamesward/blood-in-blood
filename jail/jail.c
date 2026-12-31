@@ -3,8 +3,11 @@
 //
 // A request is a line: PROGRAM OUT [IN]. These are paths without spaces: the packed program, where what it
 // says goes, and where the host's answers come from (/dev/null if it's left out). OUT and IN can be named
-// pipes. What's said is "CODE SIZE\n" and the text, and an answer is "SIZE\n" and the text. When the process
-// has ended, a line comes from standard output: "OUT exit N" or "OUT signal N".
+// pipes, or `-`: then the process says what it says on the server's own standard output, or hears on its
+// standard input, and the server takes no other request until it has ended. A host that gives `-` as IN writes
+// nothing more until the process has said something. What's said is "CODE SIZE\n" and the text, and an answer
+// is "SIZE\n" and the text. When the process has ended, a line comes from standard output: "OUT exit N" or
+// "OUT signal N".
 //
 // Linux only, on x86-64 and arm64.
 #define _GNU_SOURCE
@@ -41,7 +44,7 @@ struct jail_limits jail_limits = {1, 25, 1100000000, 1048576, 100000, 0};
 int jail_inside = 0;
 
 enum { MOST = 64, LINE = 8192, BIGGEST = 64 << 20 };
-static struct { pid_t pid; char out[LINE]; } job[MOST];
+static struct { pid_t pid; char out[LINE]; int holds; } job[MOST];  // `holds`: it has the server's standard input.
 static uint8_t *held;   // What jail_read gives: the program, then the answers.
 static size_t held_size;
 
@@ -124,8 +127,9 @@ static void settle(char *program, char *out, char *in, pid_t parent) {
   }
   mark(READ);
   snprintf(named, sizeof named, "%s", out);
-  move_to(out, O_WRONLY | O_CREAT | O_TRUNC, 1);
-  move_to(in, O_RDONLY, 0);
+  // `-` keeps the server's own: its standard output, or its input, which is the host's pipe.
+  if (strcmp(out, "-")) move_to(out, O_WRONLY | O_CREAT | O_TRUNC, 1);
+  if (strcmp(in, "-")) move_to(in, O_RDONLY, 0);
   if (syscall(SYS_close_range, 3, ~0U, 0)) for (int k = 3; k < 1024; k++) close(k);
   lock_in();
   mark(LOCKED);
@@ -146,6 +150,12 @@ static int collect(void) {
   return live;
 }
 
+// Whether a process has the server's standard input, so that the server takes no request.
+static int held_in(void) {
+  for (int i = 0; i < MOST; i++) if (job[i].pid && job[i].holds) return 1;
+  return 0;
+}
+
 // Returns in a new process for each program, with the size of what jail_read gives.
 uint64_t jail_next(void) {
   static char text[LINE];
@@ -160,9 +170,9 @@ uint64_t jail_next(void) {
   sigaction(SIGCHLD, &act, NULL);
   puts("ready"); fflush(stdout);
   for (;;) {
-    int live = collect();
+    int live = collect(), holding = held_in();
     char *end = memchr(text, '\n', n);
-    if (end && live < jobs) {
+    if (end && live < jobs && !holding) {
       char program[LINE], out[LINE], in[LINE] = "/dev/null";
       *end = 0;
       int parts = sscanf(text, "%8191s %8191s %8191s", program, out, in);
@@ -175,14 +185,16 @@ uint64_t jail_next(void) {
       if (p == 0) { mark(BEGUN); sigprocmask(SIG_SETMASK, &usual, NULL); settle(program, out, in, me); jail_inside = 1; return held_size; }
       if (p < 0) { printf("%s exit 70\n", out); fflush(stdout); continue; }
       job[i].pid = p;
+      job[i].holds = !strcmp(in, "-");
       strcpy(job[i].out, out);
       continue;
     }
     if (ended && !end) { if (!live) exit(0); }
     else if (n == sizeof text && !end) { fprintf(stderr, "jail: a request is too long\n"); exit(70); }
-    struct pollfd in = {ended || end ? -1 : 0, POLLIN, 0};
+    struct pollfd in = {ended || end || holding ? -1 : 0, POLLIN, 0};
     if (ppoll(&in, 1, NULL, &usual) > 0) {
-      ssize_t k = read(0, text + n, sizeof text - n);
+      // A byte at a time, so that nothing after a request's line is taken from a process that hears on this input.
+      ssize_t k = read(0, text + n, 1);
       if (k > 0) n += k; else if (k == 0 || errno != EINTR) ended = 1;
     }
   }

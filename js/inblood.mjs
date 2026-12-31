@@ -316,13 +316,17 @@ export const TEST_CAPS = Object.freeze(['Clock'])
 // The host's, not the program's: a mistake here isn't the program's author's.
 const givable = (testCaps) => { for (const c of testCaps) if (!TEST_CAPS.includes(c)) throw new TypeError(`inblood can give tests only ${TEST_CAPS.join(', ')}, not ${JSON.stringify(c)}`) }
 
-/** A program, as `inblood.Program.unpacked` takes it: to call `main.run`, or with `tests` to run its tests. */
-export const packed = (packages, most = MOST, tests = false, { steps, allocations, heap } = {}) => {
+/**
+ * A program, as `inblood.Program.unpacked` takes it: to call `main.run`, or with `tests` to run its tests. With
+ * `turns`, its entry runs again each time it ends (`NativeTurns`).
+ */
+export const packed = (packages, most = MOST, tests = false, { steps, allocations, heap, turns = false } = {}) => {
   // Of the whole program, beside the first package's name.
   const limits = Object.entries({ steps, pieces: allocations, heap }).filter(([, n]) => n !== undefined).map(([k, n]) => {
     if (!Number.isSafeInteger(n) || n < 1) throw new TypeError(`${k} must be a whole number of at least 1`)
     return `/${k}:${n}`
   })
+  if (turns) limits.push('/turns')
   const out = pack(Object.entries(packages).flatMap(([name, { source, deps = [], shown = false, testCaps = [], provides = [], files = {} }], i) => {
     // A space would make a name into a name and a package that it may use, and a slash into `/shown` or `/tests`.
     for (const n of [name, ...deps]) if (!/^[^\s\/\\]+$/.test(n)) throw wrong('name', `A package can't be named ${JSON.stringify(n)}.`)
