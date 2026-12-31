@@ -2,7 +2,7 @@ This is `blood-in-blood`: runs untrusted Blood in the compiler's interpreter, as
 
 ## Skills
 
-Follow the `zen-of-projects` Skill (its "Blood Projects" section); this file records only project facts and exceptions. For the Blood language, follow the `blood` Skill; for design, domain modeling, effects and testing strategy, follow `zen-of-james`. They come from the MCP servers in `.mcp.json`. Read the relevant ones before working.
+Follow the `zen-of-projects` Skill (its "Blood Projects" section); this file records only project facts and exceptions. For the Blood language, follow the `blood` Skill; for design, domain modeling, effects and testing strategy, follow `zen-of-james`. They come from the MCP servers `skills` and `blood-skill`, declared in `.mcp.json` (Claude Code) and `.kiro/settings/mcp.json` (Kiro). Their tools may be deferred (load them with ToolSearch). Read the relevant ones before working.
 
 ## Build and test
 
@@ -14,7 +14,7 @@ The root and the compiler's workspace have no pin, so `blood` there is the machi
 
 `ENGINE=worker node --test js/inblood.test.mjs` runs the same tests of `InbloodWorker`. `MEMORY` sets the most MB of the module's memory (2048).
 
-`NATIVE=1 ./build.sh` also builds `work/native`, for Linux: test it with `ENGINE=native node --test js/inblood.test.mjs`, and the jail with `jail/test.sh`. `NO_WASM=1 ./build.sh` leaves out the WebAssembly module. To only check: copy the packages into `work/blood/apps/`, and run `blood check inblood wasm demo jail native` in `work/blood`.
+`NATIVE=1 ./build.sh` also builds `work/native`, for Linux: test it with `ENGINE=native node --test js/inblood.test.mjs`, and the jail with `jail/test.sh`. `NO_WASM=1 ./build.sh` leaves out the WebAssembly module. To only check: copy the packages into `work/blood/apps/`, and run `blood check inblood wasm demo jail native` and `blood lint inblood wasm demo jail native` in `work/blood`. Both have to report nothing.
 
 ## Maintenance routine
 
