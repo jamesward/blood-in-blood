@@ -32,6 +32,7 @@ jobs:
       - run: blood --version
       - run: jail/test.sh
       - run: NATIVE=1 ./build.sh
+      - run: cd work/blood && blood lint inblood wasm demo jail native
       - run: node --test js/inblood.test.mjs
       - run: ENGINE=native node --test js/inblood.test.mjs
       - run: ENGINE=worker node --test js/inblood.test.mjs
