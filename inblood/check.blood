@@ -201,11 +201,15 @@ pub service Next {
 
 /// Checks `base`, and then the program that `Next.next` gives as an edit of it, which is many times faster.
 /// They needn't be alike: `base` saves the work on what every program uses. The outcome is that of `check`.
-pub fn check_next(lib: Library, base: Program) -> Checked needs { Next } fails { Wrong, Broken } {
+pub fn check_next(move lib: Library, base: Program) -> Checked needs { Next } fails { Wrong, Broken } {
     let ready = false
     provide { std.sys.MemFs, std.sys.Process.Test } {
         try {
-            mount(lib)?
+            // Once it's in the compiler's files, the library's own copy goes: it's as big as all of them.
+            {
+                let held = move lib
+                mount(held)?
+            }
             let state = first(base)?
             // The compiler reads files about the machine the first time that it asks for these.
             let _ = blood.drive_core.host_target_triple()

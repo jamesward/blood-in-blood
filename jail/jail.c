@@ -13,6 +13,7 @@
 #define _GNU_SOURCE
 #include "jail.h"
 #include <errno.h>
+#include <malloc.h>
 #include <fcntl.h>
 #include <linux/audit.h>
 #include <linux/filter.h>
@@ -162,6 +163,9 @@ uint64_t jail_next(void) {
   size_t n = 0;
   int ended = 0, jobs = jail_limits.jobs < 1 ? 1 : jail_limits.jobs > MOST ? MOST : jail_limits.jobs;
   pid_t me = getpid();
+  // What checking the base freed goes back to the system, so that the server, and each process forked from it, holds
+  // only what it still uses.
+  malloc_trim(0);
   // The end of a process has to interrupt the wait for a line, and nothing else.
   struct sigaction act = {.sa_handler = on_child};
   sigset_t child, usual;
@@ -220,7 +224,9 @@ uint64_t jail_tokens(void) { return jail_limits.tokens; }
 void jail_read(uint8_t *out, size_t n) { memcpy(out, held, n < held_size ? n : held_size); }
 
 // The program is checked: the rest is running it.
-void jail_checked(void) { mark(CHECKED); }
+// The program is checked: the rest is running it. What checking freed goes back to the system, as a process with turns
+// keeps going for a long time.
+void jail_checked(void) { malloc_trim(0); mark(CHECKED); }
 
 void jail_say(uint32_t code, const char *text, size_t n) {
   char head[32];

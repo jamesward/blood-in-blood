@@ -12,19 +12,25 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
 
 bool native_serve(const uint8_t *library, size_t library_size, const uint8_t *base, size_t base_size);
 uint32_t blood_last_trap_code(void);
 const char *blood_last_trap_msg(void);
 void jail_say(uint32_t code, const char *text, size_t n);
 
+// Mapped, not read: its pages are the file's, which the system shares between the server and the processes forked from
+// it, and can drop and read again, so that they never count as the server's own memory.
 static uint8_t *file(const char *path, size_t *n) {
-  FILE *f = fopen(path, "rb");
-  if (!f || fseek(f, 0, SEEK_END)) { perror(path); exit(70); }
-  *n = ftell(f); rewind(f);
-  uint8_t *all = malloc(*n + 1);
-  if (!all || fread(all, 1, *n, f) != *n) { perror(path); exit(70); }
-  fclose(f);
+  int fd = open(path, O_RDONLY);
+  struct stat st;
+  if (fd < 0 || fstat(fd, &st)) { perror(path); exit(70); }
+  *n = st.st_size;
+  void *all = *n ? mmap(NULL, *n, PROT_READ, MAP_PRIVATE, fd, 0) : (void *)"";
+  if (all == MAP_FAILED) { perror(path); exit(70); }
+  close(fd);
   return all;
 }
 
