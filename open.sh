@@ -10,6 +10,7 @@ open eval/interp.blood eval_callees
 open drive/qv2/capture.blood qv2_import_text
 open eval/value/str.blood heap_str_to_owned
 open query/dag_wave.blood dag_pool_width
+open drive/qv2/evidence.blood qv2_messages
 # A question to the host is `\u{1}ask ` or `\u{1}call ` and the rest, as inblood/run.blood writes it. A tree that an
 # older open.sh opened has only the first: it's taken back to the compiler's first.
 grep -q 'u{1}call' eval/trace.blood || {
