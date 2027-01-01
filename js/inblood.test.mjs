@@ -774,3 +774,19 @@ test("a program with turns that doesn't check says why, and its process ends", {
     await assert.rejects(game.turn(() => ''), (e) => !(e instanceof Wrong) && e.message.includes('ended'))
   } finally { game.close() }
 })
+
+test("many programs of turns share a server's memory, beside its runs, and none waits for the others", { skip: !native }, async () => {
+  const server = new Native(at('work/native').pathname, at('work/library.pack').pathname, body('""'), { jobs: 1 })
+  const games = [0, 1, 2, 3].map(() => server.turns(main(doubles)))
+  try {
+    // Each asks before it answers, so that all of them wait at once: more than the server's `jobs`.
+    const asked = games.map(() => Promise.withResolvers())
+    const done = games.map((game, i) => game.turn(async () => { asked[i].resolve(); await Promise.all(asked.map((a) => a.promise)); return String(i) }))
+    assert.deepEqual(await Promise.all(done), ['0', '2', '4', '6'])
+    assert.equal(await server.run(body('"run"'), () => ''), 'run')
+    for (let n = 10; n < 30; n++) for (const [i, game] of games.entries()) assert.equal(await game.turn(() => String(n + i)), String(2 * (n + i)))
+    games[0].close()
+    await assert.rejects(games[0].turn(() => '1'))
+    assert.equal(await games[1].turn(() => '5'), '10')
+  } finally { for (const game of games) game.close(); server.close() }
+})

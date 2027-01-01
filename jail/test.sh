@@ -29,4 +29,18 @@ got=$(printf '%s\n3\nyes%s\n' "$dir/h - -" "$dir/a $dir/5" | "$dir/test" 2>/dev/
 [ "$got" = 'ready,1 3,yes- exit 0,5 exit 0,' ] && echo "ok    hear on the server's own" || { echo "WRONG hear on the server's own: $got"; bad=1; }
 got=$(printf '%s\n' "$dir/a -" | "$dir/test" 2>/dev/null | tr '\n' ',')
 [ "$got" = 'ready,1 2,hi- exit 0,' ] && echo "ok    say on the server's own" || { echo "WRONG say on the server's own: $got"; bad=1; }
+# `@NAME`: relayed, with what each process says and hears on the server's own, in pieces of "@NAME SIZE\n". Three
+# that hear run at once though JOBS is 2, beside one that writes its file, one that breaks the rules and one whose
+# input ends.
+got=$({ printf '%s\n' "$dir/h @x" "$dir/h @y" "$dir/h @z" "$dir/b @bad" "$dir/a $dir/6"
+        for name in z y x; do printf '@%s 5\n3\nyes' $name; done; printf '%s\n' "$dir/h @w" '@w end'; sleep 0.5; } | "$dir/test" 2>/dev/null |
+  while read -r name what; do
+    case $what in
+      [0-9]*) dd bs=1 count="$what" 2>/dev/null >>"$dir/said-${name#@}";;
+      *) echo "$name $what";;
+    esac
+  done | sed "s#$dir/##" | LC_ALL=C sort | tr '\n' ',')
+said=$(for name in x y z; do cat "$dir/said-$name"; echo; done | tr '\n' ',')
+[ "$got" = '6 exit 0,@bad signal 31,@w exit 72,@x exit 0,@y exit 0,@z exit 0,ready ,' ] && [ "$said" = '1 3,yes,1 3,yes,1 3,yes,' ] &&
+  echo 'ok    relayed' || { echo "WRONG relayed: $got $said"; bad=1; }
 exit $bad

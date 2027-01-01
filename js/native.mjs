@@ -13,6 +13,9 @@ export class Native {
   // Why the server is gone, once it is.
   #gone = ''
   #said = []
+  // What the server said that isn't taken yet, and the relayed processes by name.
+  #out = Buffer.alloc(0)
+  #relays = new Map()
 
   /**
    * `base` is a small program like those to come, as `run` takes it. `jobs` run at once, each for `seconds` and in
@@ -36,22 +39,57 @@ export class Native {
         times({ fork, read, jail, check, run })
       })
     }
-    createInterface({ input: this.server.stdout }).on('line', (line) => {
-      const [out, how, n] = line.split(' ')
-      // It says so when it can't check the base.
-      if (!this.#ended.has(out)) { if (line !== 'ready') this.#said.push(line); return }
-      this.#ended.get(out)(`${how} ${n}`)
-      this.#ended.delete(out)
-    })
+    this.server.stdout.on('data', (part) => { this.#out = Buffer.concat([this.#out, part]); this.#lines() })
     this.server.stdin.on('error', () => {})
     this.server.on('error', (e) => this.#end(e.message))
     this.server.on('close', () => this.#end(['the server ended', ...this.#said].join('\n')))
+  }
+
+  // A line at a time: "OUT exit N" of a run, or "@NAME SIZE" and what a relayed process said, or its end.
+  #lines() {
+    for (;;) {
+      const at = this.#out.indexOf(10)
+      if (at < 0) return
+      const line = this.#out.subarray(0, at).toString(), [out, how, n] = line.split(' '), relay = this.#relays.get(out)
+      if (relay && n === undefined) {
+        const size = Number(how)
+        if (this.#out.length < at + 1 + size) return
+        relay.feed(this.#out.subarray(at + 1, at + 1 + size))
+        this.#out = this.#out.subarray(at + 1 + size)
+        continue
+      }
+      this.#out = this.#out.subarray(at + 1)
+      if (relay) { this.#relays.delete(out); relay.end(`the process ended: ${how} ${n}`); continue }
+      // It says so when it can't check the base.
+      if (!this.#ended.has(out)) { if (line !== 'ready') this.#said.push(line); continue }
+      this.#ended.get(out)(`${how} ${n}`)
+      this.#ended.delete(out)
+    }
   }
 
   #end(why) {
     this.#gone ||= why
     for (const end of this.#ended.values()) end(this.#gone)
     this.#ended.clear()
+    for (const relay of this.#relays.values()) relay.end(this.#gone)
+    this.#relays.clear()
+  }
+
+  /**
+   * A program of turns, as `NativeTurns`, in a process of this server's, which relays what it says and hears: many
+   * share the server's memory, and don't count among its `jobs`. It lasts `seconds`.
+   */
+  turns(packages, { seconds = SECONDS, steps, allocations, heap } = {}) {
+    if (this.#gone) throw new Error(this.#gone)
+    const name = `@${this.#next++}`, at = join(this.dir, name.slice(1))
+    writeFileSync(at, packed(packages, this.program, false, { steps, allocations, heap, turns: true }))
+    const server = this.server
+    const turns = new Turns(
+      (bytes) => { server.stdin.write(`${name} ${bytes.length}\n`); server.stdin.write(bytes) },
+      () => { if (this.#relays.has(name)) server.stdin.write(`${name} end\n`); rmSync(at, { force: true }) })
+    this.#relays.set(name, turns)
+    server.stdin.write(`${at} ${name} ${Math.max(1, Math.ceil(seconds))}\n`)
+    return turns
   }
 
   /** As `Inblood.run`, but many may run at once. When the server is gone, make a new `Native`. */
@@ -119,54 +157,35 @@ export class Native {
   close() { this.server.stdin.end(); rmSync(this.dir, { recursive: true }) }
 }
 
-/**
- * A program whose entry runs again each time it ends, as a game's turns, in a server of its own: checked once, as an
- * edit of `base`, and then each `turn` is a run of it from its start, with its own `steps`, `allocations` and `heap`.
- * The process talks on the server's own standard input and output (a request's `-`), and lasts `seconds`, checking
- * included, after which `turn` fails: make a new `NativeTurns`.
- */
-export class NativeTurns {
+// A program of turns over something that carries its bytes: `send` gives it bytes, and `stop` ends it.
+class Turns {
   #said = Buffer.alloc(0)
   // What the process said that nobody has taken yet, and who waits for it.
   #heard = []
   #waiting = []
   #gone = ''
 
-  constructor(path, library, base, packages, { seconds = SECONDS, megabytes = 1100, program = PROGRAM, tokens = TOKENS, steps, allocations, heap } = {}) {
-    if (!(program <= MOST)) throw new Error(`a program may have at most ${MOST} bytes`)
-    this.dir = mkdtempSync(join(tmpdir(), 'inblood-'))
-    writeFileSync(join(this.dir, 'base'), packed(base))
-    writeFileSync(join(this.dir, 'program'), packed(packages, program, false, { steps, allocations, heap, turns: true }))
-    this.server = spawn(path, [library, join(this.dir, 'base'), '1', String(seconds), String(megabytes), String(program), String(tokens)], { stdio: ['pipe', 'pipe', 'inherit'] })
-    this.server.stdin.on('error', () => {})
-    this.server.on('error', (e) => this.#end(e.message))
-    this.server.on('close', () => this.#end('the server ended'))
-    this.server.stdout.on('data', (part) => { this.#said = Buffer.concat([this.#said, part]); this.#hear() })
-    this.server.stdin.write(`${join(this.dir, 'program')} - -\n`)
-  }
-
-  #end(why) {
-    this.#gone ||= why
-    for (const w of this.#waiting.splice(0)) w.reject(new Error(this.#gone))
-  }
+  constructor(send, stop) { Object.assign(this, { send, stop }) }
 
   // What the process said, a message at a time, to whoever waits.
-  #hear() {
+  feed(part) {
+    this.#said = Buffer.concat([this.#said, part])
     for (;;) {
-      if (this.#said.subarray(0, 6).toString() === 'ready\n') { this.#said = this.#said.subarray(6); continue }
       const line = this.#said.indexOf(10)
-      if (line < 0) { if (this.#said.length > 32) this.#end("inblood is broken: that's no reply"); return }
-      const head = this.#said.subarray(0, line).toString()
-      // The process ended: "- exit N".
-      if (head.startsWith('- ')) { this.#said = this.#said.subarray(line + 1); this.#end(`the process ended: ${head.slice(2)}`); continue }
-      const [code, size] = head.split(' ').map(Number)
-      if (!(size >= 0 && size <= MOST)) return this.#end("inblood is broken: that's no reply")
+      if (line < 0) { if (this.#said.length > 32) this.end("inblood is broken: that's no reply"); return }
+      const [code, size] = this.#said.subarray(0, line).toString().split(' ').map(Number)
+      if (!(size >= 0 && size <= MOST)) return this.end("inblood is broken: that's no reply")
       if (this.#said.length < line + 1 + size) return
       const text = this.#said.subarray(line + 1, line + 1 + size).toString()
       this.#said = this.#said.subarray(line + 1 + size)
       const w = this.#waiting.shift()
       if (w) w.resolve({ code, text }); else this.#heard.push({ code, text })
     }
+  }
+
+  end(why) {
+    this.#gone ||= why
+    for (const w of this.#waiting.splice(0)) w.reject(new Error(this.#gone))
   }
 
   #next() {
@@ -186,9 +205,27 @@ export class NativeTurns {
       if (code === WRONG) throw new Wrong(text, diagnostics)
       if (code !== ASKS && code !== CALLS) throw new Error(`inblood is broken: ${text}`)
       const answered = Buffer.from(await answer(code, text))
-      this.server.stdin.write(`${answered.length}\n`); this.server.stdin.write(answered)
+      this.send(Buffer.concat([Buffer.from(`${answered.length}\n`), answered]))
     }
   }
 
-  close() { this.server.stdin.end(); this.server.kill(); rmSync(this.dir, { recursive: true }) }
+  close() { this.end('closed'); this.stop() }
+}
+
+/**
+ * A program whose entry runs again each time it ends, as a game's turns, in a server of its own: checked once, as an
+ * edit of `base`, and then each `turn` is a run of it from its start, with its own `steps`, `allocations` and `heap`.
+ * It lasts `seconds`, checking included, after which `turn` fails: make a new `NativeTurns`. `Native.turns` is the
+ * same in a process of a server that many share.
+ */
+export class NativeTurns {
+  constructor(path, library, base, packages, { seconds = SECONDS, megabytes = 1100, program = PROGRAM, tokens = TOKENS, steps, allocations, heap } = {}) {
+    this.native = new Native(path, library, base, { jobs: 1, seconds, megabytes, program, tokens })
+    this.turns = this.native.turns(packages, { seconds, steps, allocations, heap })
+  }
+
+  /** Runs one turn: `host` answers it, as `answering` takes it, and what its entry returned comes back. */
+  turn(host) { return this.turns.turn(host) }
+
+  close() { this.turns.close(); this.native.close() }
 }

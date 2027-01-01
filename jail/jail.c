@@ -9,6 +9,13 @@
 // is "SIZE\n" and the text. When the process has ended, a line comes from standard output: "OUT exit N" or
 // "OUT signal N".
 //
+// Or the server relays: a request `PROGRAM @NAME [SECONDS]` (NAME letters, digits, `-` and `_`) gives the process
+// pipes of the server's, which it passes on, so that many such processes and requests of the other kinds share one
+// server. What the process says comes on standard output as "@NAME SIZE\n" and SIZE of its bytes, as many such as it
+// takes, and the host sends it bytes with "@NAME SIZE\n" and SIZE bytes on standard input. Its end is
+// "@NAME exit N" or "@NAME signal N", after all that it said, and "@NAME end" from the host closes its input. It
+// lasts SECONDS, or the server's, and doesn't count among the JOBS that run at once.
+//
 // Linux only, on x86-64 and arm64.
 #define _GNU_SOURCE
 #include "jail.h"
@@ -45,7 +52,8 @@ struct jail_limits jail_limits = {1, 25, 1100000000, 1048576, 100000, 0};
 int jail_inside = 0;
 
 enum { MOST = 64, LINE = 8192, BIGGEST = 64 << 20 };
-static struct { pid_t pid; char out[LINE]; int holds; } job[MOST];  // `holds`: it has the server's standard input.
+// `holds`: it has the server's standard input. `from` and `to`: the server's ends of a relayed process's pipes, or -1.
+static struct { pid_t pid; char out[LINE]; int holds, from, to; } job[MOST];
 static uint8_t *held;   // What jail_read gives: the program, then the answers.
 static size_t held_size;
 
@@ -114,8 +122,8 @@ static void move_to(const char *path, int how, int to) {
   if (fd != to) close(fd);
 }
 
-// In the new process: takes its files, and gives up everything else.
-static void settle(char *program, char *out, char *in, pid_t parent) {
+// In the new process: takes its files, and gives up everything else. A relayed one's are `from`, its input, and `to`.
+static void settle(char *program, char *out, char *in, pid_t parent, int from, int to) {
   signal(SIGCHLD, SIG_DFL);
   if (prctl(PR_SET_PDEATHSIG, SIGKILL) || getppid() != parent) _exit(73);
   int fd = open(program, O_RDONLY);
@@ -128,9 +136,13 @@ static void settle(char *program, char *out, char *in, pid_t parent) {
   }
   mark(READ);
   snprintf(named, sizeof named, "%s", out);
-  // `-` keeps the server's own: its standard output, or its input, which is the host's pipe.
-  if (strcmp(out, "-")) move_to(out, O_WRONLY | O_CREAT | O_TRUNC, 1);
-  if (strcmp(in, "-")) move_to(in, O_RDONLY, 0);
+  if (from >= 0) {
+    if (dup2(from, 0) < 0 || dup2(to, 1) < 0) fail("pipes");
+  } else {
+    // `-` keeps the server's own: its standard output, or its input, which is the host's pipe.
+    if (strcmp(out, "-")) move_to(out, O_WRONLY | O_CREAT | O_TRUNC, 1);
+    if (strcmp(in, "-")) move_to(in, O_RDONLY, 0);
+  }
   if (syscall(SYS_close_range, 3, ~0U, 0)) for (int k = 3; k < 1024; k++) close(k);
   lock_in();
   mark(LOCKED);
@@ -138,17 +150,59 @@ static void settle(char *program, char *out, char *in, pid_t parent) {
 
 static void on_child(int s) { (void)s; }
 
+static void emit(const void *from, size_t n) {
+  for (const char *p = from; n;) {
+    ssize_t k = write(1, p, n);
+    if (k < 0 && errno == EINTR) continue;
+    if (k <= 0) exit(71);
+    p += k; n -= k;
+  }
+}
+
+// Passes on what a relayed process said, once: false at its end.
+static int relay_out(int i) {
+  static char chunk[65536];
+  ssize_t k = read(job[i].from, chunk, sizeof chunk);
+  if (k < 0 && (errno == EINTR || errno == EAGAIN)) return 1;
+  if (k <= 0) return 0;
+  char head[LINE + 32];
+  emit(head, snprintf(head, sizeof head, "%s %zd\n", job[i].out, k));
+  emit(chunk, k);
+  return 1;
+}
+
+static void close_relay(int i) {
+  if (job[i].from >= 0) close(job[i].from);
+  if (job[i].to >= 0) close(job[i].to);
+  job[i].from = job[i].to = -1;
+}
+
+// Says how each process that ended did, after all that a relayed one said, and how many of the others still run.
 static int collect(void) {
   int status, live = 0;
   for (pid_t p; (p = waitpid(-1, &status, WNOHANG)) > 0;)
     for (int i = 0; i < MOST; i++)
       if (job[i].pid == p) {
-        printf("%s %s %d\n", job[i].out, WIFSIGNALED(status) ? "signal" : "exit", WIFSIGNALED(status) ? WTERMSIG(status) : WEXITSTATUS(status));
-        fflush(stdout);
+        if (job[i].from >= 0) { while (relay_out(i)) {} close_relay(i); }
+        char line[LINE + 32];
+        emit(line, snprintf(line, sizeof line, "%s %s %d\n", job[i].out, WIFSIGNALED(status) ? "signal" : "exit", WIFSIGNALED(status) ? WTERMSIG(status) : WEXITSTATUS(status)));
         job[i].pid = 0;
       }
-  for (int i = 0; i < MOST; i++) live += job[i].pid != 0;
+  for (int i = 0; i < MOST; i++) live += job[i].pid != 0 && job[i].out[0] != '@';
   return live;
+}
+
+// Whether `name` can follow `@`.
+static int relay_name(const char *name) {
+  if (!*name) return 0;
+  for (const char *c = name; *c; c++)
+    if (!((*c >= 'a' && *c <= 'z') || (*c >= 'A' && *c <= 'Z') || (*c >= '0' && *c <= '9') || *c == '-' || *c == '_')) return 0;
+  return 1;
+}
+
+static int job_named(const char *out) {
+  for (int i = 0; i < MOST; i++) if (job[i].pid && !strcmp(job[i].out, out)) return i;
+  return -1;
 }
 
 // Whether a process has the server's standard input, so that the server takes no request.
@@ -157,12 +211,22 @@ static int held_in(void) {
   return 0;
 }
 
+// Requests that wait for a process to end, before they can start.
+static char waiting[MOST][LINE];
+static int waiting_n;
+
 // Returns in a new process for each program, with the size of what jail_read gives.
 uint64_t jail_next(void) {
   static char text[LINE];
   size_t n = 0;
   int ended = 0, jobs = jail_limits.jobs < 1 ? 1 : jail_limits.jobs > MOST ? MOST : jail_limits.jobs;
+  // Bytes for a relayed process still to come on standard input, and which it is (-1 once it's gone).
+  size_t pending = 0;
+  int pending_job = -1;
   pid_t me = getpid();
+  for (int i = 0; i < MOST; i++) job[i].from = job[i].to = -1;
+  // A relayed process that ended without reading what it was sent doesn't end the server.
+  signal(SIGPIPE, SIG_IGN);
   // What checking the base freed goes back to the system, so that the server, and each process forked from it, holds
   // only what it still uses.
   malloc_trim(0);
@@ -175,32 +239,109 @@ uint64_t jail_next(void) {
   puts("ready"); fflush(stdout);
   for (;;) {
     int live = collect(), holding = held_in();
-    char *end = memchr(text, '\n', n);
-    if (end && live < jobs && !holding) {
+    // The first request that waits and can start now: a relayed one doesn't wait for the JOBS.
+    int w = 0;
+    for (; w < waiting_n && !holding; w++)
+      if (live < jobs || (waiting[w][strcspn(waiting[w], " ")] == ' ' && waiting[w][strcspn(waiting[w], " ") + 1] == '@')) break;
+    if (w < waiting_n && !holding) {
       char program[LINE], out[LINE], in[LINE] = "/dev/null";
+      int parts = sscanf(waiting[w], "%8191s %8191s %8191s", program, out, in);
+      int relayed = parts >= 2 && out[0] == '@';
+      {
+        memmove(waiting[w], waiting[w + 1], (--waiting_n - w) * LINE);
+        if (parts < 2 || (relayed && (!relay_name(out + 1) || job_named(out) >= 0))) { fprintf(stderr, "jail: a request is PROGRAM OUT [IN], or PROGRAM @NAME [SECONDS] of a NAME that's free\n"); continue; }
+        int i = 0;
+        while (i < MOST && job[i].pid) i++;
+        if (i == MOST) { char line[LINE + 32]; emit(line, snprintf(line, sizeof line, "%s exit 70\n", out)); continue; }
+        int down[2] = {-1, -1}, up[2] = {-1, -1};
+        if (relayed && (pipe2(down, O_CLOEXEC) || pipe2(up, O_CLOEXEC))) { char line[LINE + 32]; emit(line, snprintf(line, sizeof line, "%s exit 70\n", out)); continue; }
+        mark(TAKEN);
+        pid_t p = fork();
+        if (p == 0) {
+          mark(BEGUN);
+          sigprocmask(SIG_SETMASK, &usual, NULL);
+          signal(SIGPIPE, SIG_DFL);
+          if (relayed && parts == 3 && atoi(in) > 0) jail_limits.seconds = atoi(in);
+          settle(program, out, relayed ? "" : in, me, down[0], up[1]);
+          jail_inside = 1;
+          return held_size;
+        }
+        if (relayed) { close(down[0]); close(up[1]); }
+        if (p < 0) {
+          if (relayed) { close(down[1]); close(up[0]); }
+          char line[LINE + 32];
+          emit(line, snprintf(line, sizeof line, "%s exit 70\n", out));
+          continue;
+        }
+        job[i].pid = p;
+        job[i].holds = !relayed && !strcmp(in, "-");
+        job[i].from = relayed ? up[0] : -1;
+        job[i].to = relayed ? down[1] : -1;
+        strcpy(job[i].out, out);
+        continue;
+      }
+    }
+    char *end = memchr(text, '\n', n);
+    if (end) {
       *end = 0;
-      int parts = sscanf(text, "%8191s %8191s %8191s", program, out, in);
+      if (text[0] == '@') {
+        // Bytes for a relayed process.
+        char out[LINE], word[32];
+        char *stop = NULL;
+        int i = sscanf(text, "%8191s %31s", out, word) == 2 ? job_named(out) : -2;
+        if (i != -2 && !strcmp(word, "end")) {
+          // No more comes for it: it hears its input's end.
+          if (i >= 0 && job[i].to >= 0) { close(job[i].to); job[i].to = -1; }
+        } else {
+          unsigned long long size = i == -2 ? 0 : strtoull(word, &stop, 10);
+          if (i == -2 || !stop || *stop || word[0] < '0' || word[0] > '9' || size > BIGGEST) { fprintf(stderr, "jail: bytes for a process are @NAME SIZE, or @NAME end\n"); exit(70); }
+          pending = size;
+          pending_job = i;
+        }
+      } else if (waiting_n < MOST) strcpy(waiting[waiting_n++], text);
+      else { fprintf(stderr, "jail: too many requests wait\n"); exit(70); }
       memmove(text, end + 1, n -= end + 1 - text);
-      if (parts < 2) { fprintf(stderr, "jail: a request is PROGRAM OUT [IN]\n"); continue; }
-      int i = 0;
-      while (job[i].pid) i++;
-      mark(TAKEN);
-      pid_t p = fork();
-      if (p == 0) { mark(BEGUN); sigprocmask(SIG_SETMASK, &usual, NULL); settle(program, out, in, me); jail_inside = 1; return held_size; }
-      if (p < 0) { printf("%s exit 70\n", out); fflush(stdout); continue; }
-      job[i].pid = p;
-      job[i].holds = !strcmp(in, "-");
-      strcpy(job[i].out, out);
       continue;
     }
-    if (ended && !end) { if (!live) exit(0); }
-    else if (n == sizeof text && !end) { fprintf(stderr, "jail: a request is too long\n"); exit(70); }
-    struct pollfd in = {ended || end || holding ? -1 : 0, POLLIN, 0};
-    if (ppoll(&in, 1, NULL, &usual) > 0) {
-      // A byte at a time, so that nothing after a request's line is taken from a process that hears on this input.
-      ssize_t k = read(0, text + n, 1);
-      if (k > 0) n += k; else if (k == 0 || errno != EINTR) ended = 1;
+    if (ended && !pending) {
+      // No more comes for the relayed processes: they hear their input's end.
+      int relays = 0;
+      for (int i = 0; i < MOST; i++) {
+        if (job[i].to >= 0) { close(job[i].to); job[i].to = -1; }
+        relays += job[i].pid && job[i].out[0] == '@';
+      }
+      if (!live && !relays && !waiting_n) exit(0);
     }
+    else if (n == sizeof text) { fprintf(stderr, "jail: a request is too long\n"); exit(70); }
+    struct pollfd fds[MOST + 1];
+    int which[MOST + 1], nfds = 0;
+    fds[nfds] = (struct pollfd){ended || holding ? -1 : 0, POLLIN, 0}; which[nfds++] = -1;
+    for (int i = 0; i < MOST; i++)
+      if (job[i].pid && job[i].from >= 0) { fds[nfds] = (struct pollfd){job[i].from, POLLIN, 0}; which[nfds++] = i; }
+    if (ppoll(fds, nfds, NULL, &usual) <= 0) continue;
+    for (int f = 1; f < nfds; f++)
+      if (fds[f].revents) { int i = which[f]; if (!relay_out(i)) close_relay(i); }
+    if (!fds[0].revents) continue;
+    if (pending) {
+      static char chunk[65536];
+      ssize_t k = read(0, chunk, pending < sizeof chunk ? pending : sizeof chunk);
+      if (k < 0 && errno == EINTR) continue;
+      if (k <= 0) { ended = 1; pending = 0; continue; }
+      pending -= k;
+      // Lost when the process is gone, or won't take it: it's the process's end.
+      if (pending_job >= 0 && job[pending_job].pid && job[pending_job].to >= 0) {
+        for (char *c = chunk; k > 0;) {
+          ssize_t w = write(job[pending_job].to, c, k);
+          if (w < 0 && errno == EINTR) continue;
+          if (w <= 0) { close(job[pending_job].to); job[pending_job].to = -1; break; }
+          c += w; k -= w;
+        }
+      }
+      continue;
+    }
+    // A byte at a time, so that nothing after a request's line is taken from a process that hears on this input.
+    ssize_t k = read(0, text + n, 1);
+    if (k > 0) n += k; else if (k == 0 || errno != EINTR) ended = 1;
   }
 }
 
@@ -223,7 +364,6 @@ uint64_t jail_tokens(void) { return jail_limits.tokens; }
 
 void jail_read(uint8_t *out, size_t n) { memcpy(out, held, n < held_size ? n : held_size); }
 
-// The program is checked: the rest is running it.
 // The program is checked: the rest is running it. What checking freed goes back to the system, as a process with turns
 // keeps going for a long time.
 void jail_checked(void) { malloc_trim(0); mark(CHECKED); }
