@@ -32,6 +32,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/prctl.h>
 #include <sys/resource.h>
 #include <sys/syscall.h>
@@ -211,6 +212,11 @@ static int held_in(void) {
   return 0;
 }
 
+static struct { void *at; size_t n; } forgotten[4];
+void jail_forget(void *at, unsigned long long n) {
+  for (int i = 0; i < 4; i++) if (!forgotten[i].at) { forgotten[i].at = at; forgotten[i].n = n; return; }
+}
+
 // Requests that wait for a process to end, before they can start.
 static char waiting[MOST][LINE];
 static int waiting_n;
@@ -227,6 +233,7 @@ uint64_t jail_next(void) {
   for (int i = 0; i < MOST; i++) job[i].from = job[i].to = -1;
   // A relayed process that ended without reading what it was sent doesn't end the server.
   signal(SIGPIPE, SIG_IGN);
+  for (int i = 0; i < 4; i++) if (forgotten[i].at && forgotten[i].n) munmap(forgotten[i].at, forgotten[i].n);
   // What checking the base freed goes back to the system, so that the server, and each process forked from it, holds
   // only what it still uses.
   malloc_trim(0);

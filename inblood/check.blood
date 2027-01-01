@@ -210,7 +210,9 @@ pub fn check_next(move lib: Library, base: Program) -> Checked needs { Next } fa
                 let held = move lib
                 mount(held)?
             }
-            let state = first(base)?
+            // What the base's own check made for running it goes: only what the compiler keeps is for the edit.
+            let First { checked: ran, kept, mounted } = first(base)?
+            { let _gone = move ran }
             // The compiler reads files about the machine the first time that it asks for these.
             let _ = blood.drive_core.host_target_triple()
             let _ = blood.query.dag_pool_width()
@@ -219,8 +221,8 @@ pub fn check_next(move lib: Library, base: Program) -> Checked needs { Next } fa
             // What the edit leaves as it was isn't looked at again, so it must be allowed all that it was, and
             // checked with the same capabilities.
             if program.packages.any({ p => base.packages.any({ b => b.name == p.name && (b.deps.any({ d => !p.deps.contains(d) }) || b.test_caps.any({ c => !p.test_caps.contains(c) }) || p.test_caps.any({ c => !b.test_caps.contains(c) }) || b.provides != p.provides) }) }) { return first(program)?.checked }
-            let owner = state.kept.take_session(STORE) ?? fail Broken { at: "session" }
-            round(mut state.kept, move owner, program, state.mounted, .None)?
+            let owner = kept.take_session(STORE) ?? fail Broken { at: "session" }
+            round(mut kept, move owner, program, mounted, .None)?
         } catch {
             Wrong { text, .. } if !ready => fail Broken { at: "base: $text" }
             Wrong { text, diagnostics } => fail Wrong { text, diagnostics }

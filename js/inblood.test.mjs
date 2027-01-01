@@ -339,10 +339,11 @@ test('the server says how long the parts of a request took', { skip: !native }, 
 })
 
 test('a process has no more memory than the host gives it', { skip: !native }, async () => {
-  // Less than the server itself has: the process can't even start the program.
+  // Less than the server itself has: the process has no room for what the program makes.
   const small = new Native(at('work/native').pathname, at('work/library.pack').pathname, body('""'), { megabytes: 100 })
   try {
-    await assert.rejects(small.run(body('""')), (e) => e instanceof Wrong && e.message.includes('too much memory'))
+    const big = body('let s = "x"\nlet i: u64 = 0\nwhile i < 24 { s = "${s}${s}"; i += 1 }\n"${s.len()}"')
+    await assert.rejects(small.run(big), (e) => e instanceof Wrong && e.message.includes('too much memory'))
   } finally { small.close() }
 })
 

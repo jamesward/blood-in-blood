@@ -21,8 +21,8 @@ uint32_t blood_last_trap_code(void);
 const char *blood_last_trap_msg(void);
 void jail_say(uint32_t code, const char *text, size_t n);
 
-// Mapped, not read: its pages are the file's, which the system shares between the server and the processes forked from
-// it, and can drop and read again, so that they never count as the server's own memory.
+// Mapped, not read: its pages are the file's, which never count as the server's own memory, and are unmapped once the
+// base is checked (jail_forget).
 static uint8_t *file(const char *path, size_t *n) {
   int fd = open(path, O_RDONLY);
   struct stat st;
@@ -55,6 +55,9 @@ int main(int count, char **args) {
   if (count > 7 && strtoull(args[7], NULL, 10) > 0) jail_limits.tokens = strtoull(args[7], NULL, 10);
   size_t library_size, base_size;
   uint8_t *library = file(args[1], &library_size), *base = file(args[2], &base_size);
+  // Both are copied as they're read: once the base is checked, their pages go.
+  if (library_size) jail_forget(library, library_size);
+  if (base_size) jail_forget(base, base_size);
   if (native_serve(library, library_size, base, base_size)) _exit(jail_inside ? 0 : 70);
   // A trap stopped it. When the process may have no more memory, that's the program's fault, as in
   // inblood/run.blood, and the rest is ours. Codes are one more than those of `blood.compiler.trap_code`.

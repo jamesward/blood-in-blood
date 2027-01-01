@@ -9,4 +9,7 @@ struct jail_limits { int jobs, seconds; unsigned long long bytes, source, tokens
 extern struct jail_limits jail_limits;
 // Whether this is the process of a program, and not the server.
 extern int jail_inside;
+// A mapping that nothing reads once the base is checked, such as the library's file: jail_next unmaps it then, so
+// that neither the server nor its processes hold its pages.
+void jail_forget(void *at, unsigned long long n);
 #endif
