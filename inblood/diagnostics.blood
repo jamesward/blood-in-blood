@@ -27,7 +27,7 @@ fn refusal(mut cs: blood.query.QuerySession, sites: blood.drive.ImportSites) -> 
         let fault = blood_core.unpacked<blood.drive_core.Fault>(issue.fault.view_of()) ?? continue
         for d in fault_data(fault, contexts.get_cloned(issue.member)) { out.push(d.clone()) }
     }
-    Wrong { text, diagnostics: in_order(out) }
+    Wrong { text, diagnostics: in_order(move out) }
 }
 
 /// What the loader refused, as text and as data.
@@ -42,7 +42,7 @@ fn load_refusal(faults: Vec<blood.ingest.LocatedFault>, delta: blood.ingest.Inge
         }
         for d in fault_data(item, ctx) { out.push(d.clone()) }
     }
-    Wrong { text, diagnostics: in_order(out) }
+    Wrong { text, diagnostics: in_order(move out) }
 }
 
 priv fn fault_data(fault: blood.drive_core.Fault, ctx: Option<blood.diag.DiagSpanContext>) -> Vec<Diagnostic> {
@@ -63,8 +63,4 @@ priv fn fault_data(fault: blood.drive_core.Fault, ctx: Option<blood.diag.DiagSpa
 }
 
 /// In the order of the source, as the text has them.
-priv fn in_order(all: Vec<Diagnostic>) -> Vec<Diagnostic> {
-    let out = all.clone()
-    out.sort_by() { a, b => std.Ord.cmp((a.file.clone(), a.line, a.column), (b.file.clone(), b.line, b.column)) }
-    out
-}
+priv fn in_order(move all: Vec<Diagnostic>) -> Vec<Diagnostic> { all.sorted_by_key() { d => (d.file.clone(), d.line, d.column) } }

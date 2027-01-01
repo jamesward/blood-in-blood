@@ -42,7 +42,8 @@ enum How {
 }
 
 enum Inputs {
-    None
+    /// A test that takes nothing: it runs once.
+    Fixed
     /// A test that takes a seed: it runs once for each of a few. `widths` are the ranges of its other parameters.
     Seeds { count: u64, widths: Vec<u64>, tape: bool }
     /// A `prop`, which runs `count` times with inputs that are drawn from `seed` on.
@@ -70,7 +71,7 @@ fn declared(program: Program, decls: Vec<blood.drive.V2Decl>, sites: blood.drive
     // By package, then by file, then by where in the file.
     let order: Map<str, u64> = Map.new()
     for p in program.packages { for (path, _) in p.all_files() { order.insert(path.clone(), order.len()) } }
-    out.sort_by() { a, b => std.Ord.cmp((order.get_cloned(a.file) ?? 0, a.at), (order.get_cloned(b.file) ?? 0, b.at)) }
+    out.sort_by_key() { d => (order.get_cloned(d.file) ?? 0, d.at) }
     out
 }
 
@@ -88,7 +89,7 @@ fn cases_of(tests: Vec<Declared>, prog: blood.query.ClosedBundle) -> Vec<Case> f
                 if index >= prog.test_case_plans.len() || prog.test_case_plans[index].test_def != lin { fail Broken { at: "test plan" } }
                 let plan = prog.test_case_plans[index].plan
                 let inputs = match plan.kind {
-                    .Single => Inputs.None
+                    .Single => Inputs.Fixed
                     .SeedRing { ring, widths } => match t.prop {
                         .Some(p) => Inputs.Trials { count: p.trials ?? blood.DEFAULT_PROP_TRIALS, seed: p.seed ?? blood.runner.prop_default_seed("${t.package}.${t.name}") }
                         .None => Inputs.Seeds { count: ring, widths: widths.clone(), tape: plan.has_tape }
@@ -164,7 +165,7 @@ priv enum Tried { Ended(Ending), Asks(Question, u64) }
 /// Runs a test with each of its inputs, up to the first that fails.
 priv fn every(mut run: Run, m: compiler.BirModule, mut index: blood.eval.TestIndex, at: u64, inputs: Inputs, failures: Vec<str>) -> Tried fails { Broken } {
     match inputs {
-        .None => match once(mut run, m, mut index, at, [], blood.eval.FIBER_SEED, .None, failures)? {
+        .Fixed => match once(mut run, m, mut index, at, [], blood.eval.FIBER_SEED, .None, failures)? {
             .Asks(q, steps) => .Asks(q, steps)
             .Failed(why) => .Ended(.Failed(why))
             .Skipped(why) => .Ended(.Skipped(why))
