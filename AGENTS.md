@@ -36,6 +36,15 @@ The root and the compiler's workspace have no pin, so `blood` there is the machi
 - `only_deps` stays: Blood 0.0.30, as 0.0.26 to 0.0.29, refuses a function body's use of a package that isn't in `deps` (`undeclared_dep`), but not a type's or a signature's. The tests `a package reaches only what it names: a type` and `: a signature` fail without it.
 - `check_next` reuses the compiler's session between the base and the edit, but not its cache: Blood 0.0.26 removed `QuerySession.check_resident` with `blood daemon`, and 0.0.27 to 0.0.30 have nothing in its place.
 
+- JavaScript, each file with the API that it needs:
+  - `js/inblood.mjs`: `WebAssembly`, `Worker` and `node:worker_threads`. It's the library's API for a host in JavaScript.
+  - `js/worker.mjs`: the other side of that worker.
+  - `js/native.mjs`: `node:child_process`, `node:fs` and `node:net`. It's the API for a host of the native server in Node.
+  - `js/times.mjs`: times `js/native.mjs`, from Node.
+  - `js/inblood.test.mjs`: `node:test`. It tests those hosts.
+  - `site/app.mjs`: the DOM, `fetch`, `WebAssembly`, the clipboard and `history`. It's more than glue: it has the page's logic too.
+  - `site/examples.mjs`: no API. It's the list of programs that the page and the tests import.
+
 ## Rules
 
 - A program's packages get no capabilities, and `inblood.wasm` no imports. The one exception is `TestCap`, the `test_caps` that a host opts into for a package's tests: each only lets the checker accept what needs it, and is in `TestCap` only if the interpreter has nothing of the machine behind it (`Clock`: `std.sys.Clock.Live` reads the clock with a C call, and the interpreter makes none). A package reaches only what's in its `deps`, which the compiler doesn't check: `only_deps` checks the names that it bound, and `only_calls` the calls that it resolved, methods too. Tests in `js/inblood.test.mjs` hold all three.
