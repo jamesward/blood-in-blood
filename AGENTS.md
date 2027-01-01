@@ -33,8 +33,8 @@ The root and the compiler's workspace have no pin, so `blood` there is the machi
 ## Exceptions
 
 - There's no `workspace.blood` and no `package.lock`: the packages are built inside the compiler's workspace, since it's no package that others can depend on. `build.sh` pins the version.
-- `only_deps` stays: Blood 0.0.29, as 0.0.26 to 0.0.28, refuses a function body's use of a package that isn't in `deps` (`undeclared_dep`), but not a type's or a signature's. The tests `a package reaches only what it names: a type` and `: a signature` fail without it.
-- `check_next` reuses the compiler's session between the base and the edit, but not its cache: Blood 0.0.26 removed `QuerySession.check_resident` with `blood daemon`, and 0.0.27 to 0.0.29 have nothing in its place.
+- `only_deps` stays: Blood 0.0.30, as 0.0.26 to 0.0.29, refuses a function body's use of a package that isn't in `deps` (`undeclared_dep`), but not a type's or a signature's. The tests `a package reaches only what it names: a type` and `: a signature` fail without it.
+- `check_next` reuses the compiler's session between the base and the edit, but not its cache: Blood 0.0.26 removed `QuerySession.check_resident` with `blood daemon`, and 0.0.27 to 0.0.30 have nothing in its place.
 
 ## Rules
 
