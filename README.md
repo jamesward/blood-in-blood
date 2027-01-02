@@ -192,10 +192,26 @@ for (let i = 0; i < 3; i++) n = await game.turn(() => n)   // '1', '2', '3'
 game.close()
 ```
 
-- Many programs of turns can share one server, beside its runs: `native.turns(packages, options)` of a `Native` is the same as a `NativeTurns`, in a process that the server forks from the base it has checked. What's checked is shared until one writes it, so each game costs only its own program's memory, not a server's: with PartyKidsOnly's starter app as the base, the server has 143 MB (PSS) and a process of Block Party 85 MB once it's checked. The server relays what each process says and hears on its own standard input and output (the request `PROGRAM @NAME [SECONDS]`, in `jail/jail.c`), and they don't count among its `jobs`. A `NativeTurns` is one of those, in a server of its own. `/turns` in a packed program, beside any package's name, makes it a program of turns (`Program.turns`).
+- Many programs of turns can share one server, beside its runs: `native.turns(packages, options)` of a `Native` is the same as a `NativeTurns`, in a process that the server forks from the base it has checked. What's checked is shared until one writes it, so each game costs only its own program's memory, not a server's: with PartyKidsOnly's starter app as the base, the server has 143 MB (PSS) and a process of Block Party 59 MB once it's checked, or 50 MB run from what was kept. The server relays what each process says and hears on its own standard input and output (the request `PROGRAM @NAME [SECONDS]`, in `jail/jail.c`), and they don't count among its `jobs`. A `NativeTurns` is one of those, in a server of its own. `/turns` in a packed program, beside any package's name, makes it a program of turns (`Program.turns`).
 - A turn that's wrong says so, and the next one starts. A program that doesn't check ends its process.
 - The process lasts `seconds`, checking included, and then `turn` fails: make a new one.
 - A turn of the program in the test `a program with turns runs its entry again for each, checked once`, which asks once, so that it runs from its start twice, takes 0.4 ms on the laptop above.
+
+### Kept programs
+
+A program the native server has checked can be kept, and run later without checking it again, as a published version of an app or a game is: checking is most of a run's time, and of its memory.
+
+```js
+let kept
+const answer = await native.run(packages, host, { keep: (bytes) => { kept = bytes } })   // checked, and kept
+const again = await native.run({ kept }, host)                                          // run as it was checked
+const game = native.turns({ kept }, { steps: 1_000_000 })                              // a program of turns too
+```
+
+- `keep` gets the program as checked, about 2 MB for one that uses `party` of PartyKidsOnly, before it runs. `{ kept }` in place of the packages runs it with the limits and `turns` given now. What goes wrong still says where, with the line: the places of the program's definitions are kept with it.
+- The process says it as message 7 (bytes, not text), when the packed program has `/keep` beside any package's name, and takes it back as a part named `/kept` (`packedKept` in `js/inblood.mjs`).
+- What's kept isn't checked again: the engine trusts its own check. Give back only what a check of the same engine made, and keep it where nobody else can change it. A kept program of another library or engine (`Kept.stamp`, a hash of the library and of the formats), or bytes that aren't one, are refused as the engine's fault, not the program's: check the program again.
+- Block Party, checked from its source as an edit of PartyKidsOnly's starter, has its first turn in 7.4 s; run from what was kept, in 94 ms, its turns as fast as before. A page of the starter: 305 ms checked as an edit of itself, 80 ms kept. A kept run's process peaks at 143 MB where a checked one's peaks at 230 to 340, and keeps 42 MB of its own (PSS 50).
 
 ## From Blood
 

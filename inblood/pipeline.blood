@@ -11,13 +11,16 @@ fn evidence_request() -> blood.query.QueryRequest {
     }
 }
 
-fn link_test_main(prog: blood.query.ClosedBundle) -> compiler.BirModule fails { blood.eval.Gap } {
+fn link_test_main(prog: blood.query.ClosedBundle) -> compiler.BirModule fails { blood.eval.Gap } { link_entry(prog)?.wire.module }
+
+/// The program linked, with the frames of its functions, which a kept program writes (`Checked.kept`).
+fn link_entry(prog: blood.query.ClosedBundle) -> blood.link.LinkedBir fails { blood.eval.Gap } {
     let units: Vec<blood.link.LinkUnit> = [cu.unit.clone() for cu in prog.units]
     let consts: Vec<blood.Baked> = [c.baked.clone() for c in prog.consts]
     let rt: Vec<blood.link.RtBinding> = [blood.link.RtBinding { name: r.name.clone(), id: prog.units[r.unit_index].content } for r in prog.runtime]
     let entry = match prog.entry { blood.query.BundleEntry.Main { entry_unit, .. } => prog.units[entry_unit].unit.id, _ => fail blood.eval.Gap { what: "test program must have a function entry" } }
     try {
-        blood.link.link_bir_named(units, prog.sigs, consts, [], rt, prog.target, compiler.EntryAbi.Report, Option.Some(entry), blood.link.LinearPolicy.AllowWithProof, blood.link.UnitFaults.Refuse)?.wire.module
+        blood.link.link_bir_named(units, prog.sigs, consts, [], rt, prog.target, compiler.EntryAbi.Report, Option.Some(entry), blood.link.LinearPolicy.AllowWithProof, blood.link.UnitFaults.Refuse)?
     } catch {
         compiler.BodyGap { reason } => fail blood.eval.Gap { what: reason }
         _ => fail blood.eval.Gap { what: "test BIR link refused" }

@@ -76,6 +76,11 @@ pub struct Program {
     /// Whether the entry runs again each time it ends, as a game's turns: checked once, then started over with no
     /// answers for as long as the host answers it, each turn with `limits` of its own. Only the native server has it.
     turns: bool = false
+    /// Whether the checked program is kept, as bytes that a later run of it takes in place of its source
+    /// (`Checked.kept`): `/keep` beside any package's name.
+    keep: bool = false
+    /// A program kept by a check before, in place of its source: a part named `/kept`.
+    kept: Vec<u8> = []
 }
 
 /// What the program did wrong, for its author: as text, and as data in `diagnostics`, which `Wrong.data` has
@@ -90,7 +95,8 @@ pub struct Checked {
     priv sources: Vec<(str, str)>
     /// None when every test is refused.
     priv module: Option<compiler.BirModule>
-    priv sites: blood.drive.ImportSites
+    /// Where each of the program's definitions is, for what's wrong when it runs.
+    priv places: Places
     priv names: Map<str, blood_core.DefName>
     /// The packages whose source and values an error may show.
     priv shown: Vec<str>
@@ -99,10 +105,82 @@ pub struct Checked {
     /// Of an entry's module, made once: what each call calls, and where `host` keeps its answers.
     priv index: Vec<Option<u32>> = []
     priv holes: Vec<Hole> = []
+    /// The program as checked, for a later run of it (`Program.keep`), or nothing.
+    priv kept: Vec<u8> = []
 }
 
 /// Whether it runs again each time it ends: `Program.turns`.
 pub fn Checked.turns(c: Checked) -> bool { c.turns }
+
+/// The program as checked, when it was asked to be kept (`Program.keep`): the host gives it back as a part
+/// `/kept` of a later program (`pack_kept`), which then runs without being checked again. Give back only what a
+/// check of this engine made: what's kept isn't checked again, as the engine trusts its own check. One of
+/// another library or version is refused as `Broken`.
+pub fn Checked.kept(c: Checked) -> [u8] { c.kept.view_of() }
+
+/// Where the program's definitions are: the compiler's sites, or those kept with it.
+priv enum Places { Sites(blood.drive.ImportSites), Kept(Map<blood_core.DefName, Place>) }
+
+/// A definition's place, as a kept program has it: what an error needs to say where it is.
+@derive(bind.Pack)
+priv struct Place { path: str, item_text: str, smap: blood.ingest.SourceMap, anchor: Option<blood.ingest.ItemAnchor>, name: str, locals: Vec<str>, type_params: Vec<str> }
+
+/// Where `def` is.
+pub fn Checked.context(c: Checked, def: blood_core.DefName) -> Option<blood.diag.StoreSpanContext> {
+    match c.places {
+        .Sites(sites) => sites.context(def),
+        .Kept(places) => {
+            let p = places.get_cloned(def) ?? return .None
+            .Some(blood.diag.StoreSpanContext { path: p.path, item_text: p.item_text, smap: p.smap, anchor: p.anchor, pres: blood.Presentation { name: p.name, docs: "", slots: [], locals: p.locals, type_params: p.type_params } })
+        },
+    }
+}
+
+/// What's kept of a checked program: its module as the compiler writes one, and what a run of it needs beside.
+@derive(bind.Pack)
+priv struct Kept {
+    format: u32
+    /// Of the library and engine that checked it.
+    stamp: Vec<u8>
+    wire: Vec<u8>
+    sources: Vec<(str, str)>
+    names: Vec<(str, blood_core.DefName)>
+    places: Vec<(blood_core.DefName, Place)>
+    shown: Vec<str>
+    turns: bool
+}
+
+/// Which way kept programs are written: a new one refuses the old.
+priv const KEPT_FORMAT: u32 = 1u32
+
+/// The bytes a check of `module` keeps, for a run later without checking.
+priv fn keep(linked: blood.link.LinkedBir, stamp: [u8], sources: Vec<(str, str)>, names: Map<str, blood_core.DefName>, sites: blood.drive.ImportSites, shown: Vec<str>, turns: bool) -> Vec<u8> fails { Broken } {
+    let wire = compiler.write_envelope(linked.wire.clone(), linked.frames.clone(), compiler.WIRE_VERSION) catch { std.Malformed { .. } => fail Broken { at: "keep" } }
+    let named: Vec<(str, blood_core.DefName)> = []
+    let places: Vec<(blood_core.DefName, Place)> = []
+    names.for_each { k, def =>
+        named.push((k.clone(), def.clone()))
+        if sites.context(def) is .Some(c) {
+            places.push((def.clone(), Place { path: c.path.clone(), item_text: c.item_text.clone(), smap: c.smap.clone(), anchor: c.anchor, name: c.pres.name.clone(), locals: c.pres.locals.clone(), type_params: c.pres.type_params.clone() }))
+        }
+    }
+    blood_core.packed(Kept { format: KEPT_FORMAT, stamp: stamp.to_vec(), wire, sources: sources.clone(), names: named, places, shown: shown.clone(), turns })
+}
+
+/// A program kept by a check of this engine's, ready to run with the limits and turns of `program`.
+priv fn kept_checked(program: Program, stamp: [u8]) -> Checked fails { Broken } {
+    let k = blood.codec.unpack_bytes<Kept>(program.kept.view_of()) ?? fail Broken { at: "kept: that's not a kept program" }
+    if k.format != KEPT_FORMAT || k.stamp.view_of() != stamp { fail Broken { at: "kept: another engine's, or another library's" } }
+    let wire = compiler.decode_version(k.wire.view_of(), compiler.WIRE_VERSION) catch { std.Malformed { .. } => fail Broken { at: "kept: its module is broken" } }
+    let module = wire.module
+    let names = Map.new<str, blood_core.DefName>()
+    for (key, def) in k.names { names.insert(key.clone(), def.clone()) }
+    let places = Map.new<blood_core.DefName, Place>()
+    for (def, place) in k.places { places.insert(def.clone(), place.clone()) }
+    let index = blood.eval.eval_callees(module)
+    let holes = holes_of(module)
+    Checked { limits: program.limits, sources: k.sources, module: .Some(module), places: .Kept(places), names, shown: k.shown, work: .Entry, turns: k.turns || program.turns, index, holes }
+}
 
 /// What `module` is entered for.
 priv enum Work { Entry, Tests { cases: Vec<Case>, gaps: Vec<(u32, str)> } }
@@ -134,8 +212,17 @@ pub fn Program.unpacked(packed: [u8]) -> Program fails { Broken } {
     let goal = Goal.Entry
     let limits = Limits {}
     let turns = false
+    let keep = false
+    let kept: Vec<u8> = []
     for (head, source) in unpack(packed)? {
         let words = head.split(" ")
+        if words[0] == KEPT {
+            kept = source.clone()
+            for i in 1..words.len() {
+                if words[i] == TURNS { turns = true } else if !limited(mut limits, words[i])? { fail Broken { at: "kept: ${words[i]}" } }
+            }
+            continue
+        }
         if words.len() == 2 && words[1].starts_with(FILE) {
             let at = packages.len()
             if at == 0 || packages[at - 1].name != words[0] { fail Broken { at: "file" } }
@@ -149,6 +236,7 @@ pub fn Program.unpacked(packed: [u8]) -> Program fails { Broken } {
             if words[i] == SHOWN { shown.push(words[0].clone()) }
             else if words[i] == TESTS { goal = .Tests }
             else if words[i] == TURNS { turns = true }
+            else if words[i] == KEEP { keep = true }
             else if words[i].starts_with(TEST_CAP) { test_caps.push(TestCap.named(words[i][TEST_CAP.len()..words[i].len()]) ?? fail Broken { at: "test_caps" }) }
             else if words[i].starts_with(PROVIDE) { provides.push(words[i][PROVIDE.len()..words[i].len()].clone()) }
             else if limited(mut limits, words[i])? { () }
@@ -156,7 +244,7 @@ pub fn Program.unpacked(packed: [u8]) -> Program fails { Broken } {
         }
         packages.push(Package { name: words[0].clone(), source: std.text.from_utf8_lossy(source), deps, test_caps, provides })
     }
-    Program { packages, goal, shown, limits, turns }
+    Program { packages, goal, shown, limits, turns, keep, kept }
 }
 
 /// Sets one of `limits` when `word` is one, as `/steps:1000`.
@@ -172,6 +260,8 @@ priv fn limited(mut limits: Limits, word: str) -> bool fails { Broken } {
 priv const SHOWN: str = "/shown"
 priv const TESTS: str = "/tests"
 priv const TURNS: str = "/turns"
+priv const KEEP: str = "/keep"
+priv const KEPT: str = "/kept"
 priv const TEST_CAP: str = "/test_cap:"
 priv const PROVIDE: str = "/provide:"
 priv const FILE: str = "/file:"
@@ -182,7 +272,7 @@ pub fn check(lib: Library, program: Program) -> Checked fails { Wrong, Broken } 
     provide { std.sys.MemFs, std.sys.Process.Test } {
         try {
             mount(lib)?
-            first(program)?.checked
+            first(program, [])?.checked
         } catch {
             Wrong { text, diagnostics } => fail Wrong { text, diagnostics }
             Broken { at } => fail Broken { at }
@@ -205,24 +295,28 @@ pub fn check_next(move lib: Library, base: Program) -> Checked needs { Next } fa
     let ready = false
     provide { std.sys.MemFs, std.sys.Process.Test } {
         try {
+            // What a kept program must have been checked with: this library, in this engine.
+            let stamp = library_stamp(lib)
             // Once it's in the compiler's files, the library's own copy goes: it's as big as all of them.
             {
                 let held = move lib
                 mount(held)?
             }
             // What the base's own check made for running it goes: only what the compiler keeps is for the edit.
-            let First { checked: ran, kept, mounted } = first(base)?
+            let First { checked: ran, kept, mounted } = first(base, [])?
             { let _gone = move ran }
             // The compiler reads files about the machine the first time that it asks for these.
             let _ = blood.drive_core.host_target_triple()
             let _ = blood.query.dag_pool_width()
             ready = true
             let program = Next.next()?
+            // Kept by a check before: it runs as it was checked.
+            if !program.kept.is_empty() { return kept_checked(program, stamp)? }
             // What the edit leaves as it was isn't looked at again, so it must be allowed all that it was, and
             // checked with the same capabilities.
-            if program.packages.any({ p => base.packages.any({ b => b.name == p.name && (b.deps.any({ d => !p.deps.contains(d) }) || b.test_caps.any({ c => !p.test_caps.contains(c) }) || p.test_caps.any({ c => !b.test_caps.contains(c) }) || b.provides != p.provides) }) }) { return first(program)?.checked }
+            if program.packages.any({ p => base.packages.any({ b => b.name == p.name && (b.deps.any({ d => !p.deps.contains(d) }) || b.test_caps.any({ c => !p.test_caps.contains(c) }) || p.test_caps.any({ c => !b.test_caps.contains(c) }) || b.provides != p.provides) }) }) { return first(program, stamp)?.checked }
             let owner = kept.take_session(STORE) ?? fail Broken { at: "session" }
-            round(mut kept, move owner, program, mounted, .None)?
+            round(mut kept, move owner, program, mounted, .None, stamp)?
         } catch {
             Wrong { text, .. } if !ready => fail Broken { at: "base: $text" }
             Wrong { text, diagnostics } => fail Wrong { text, diagnostics }
@@ -234,6 +328,18 @@ pub fn check_next(move lib: Library, base: Program) -> Checked needs { Next } fa
 }
 
 priv const STORE: str = "/run/store"
+
+/// What tells this library and engine from others: the hash of the library's files and of the format of kept
+/// programs and modules.
+priv fn library_stamp(lib: Library) -> Vec<u8> {
+    let all = std.bytes.Bytes.new()
+    all.push_str("inblood kept ${KEPT_FORMAT} wire ${compiler.WIRE_VERSION}\n")
+    for (name, bytes) in lib.files {
+        all.push_str(name)
+        all.push_bytes(std.crypto.sha256(bytes))
+    }
+    std.crypto.sha256(all.view_of()).to_vec()
+}
 
 /// Of the sealed library, what every check needs.
 priv struct Mounted { names: blood.ingest.FrozenNames, methods: blood.query.FrozenMethods, runtime: Vec<blood.query.RuntimeRoot> }
@@ -247,7 +353,7 @@ priv fn mount(lib: Library) needs { std.sys.Fs } fails { std.sys.IoError } {
 }
 
 /// Checks a program with nothing but the library.
-priv fn first(program: Program) -> First needs { std.sys.Fs, std.sys.Process } fails { Wrong, std.sys.IoError, blood.store_v2.DiskFault, blood.query.QueryFault, Broken, blood.eval.Gap } {
+priv fn first(program: Program, stamp: [u8]) -> First needs { std.sys.Fs, std.sys.Process } fails { Wrong, std.sys.IoError, blood.store_v2.DiskFault, blood.query.QueryFault, Broken, blood.eval.Gap } {
     let (overlay, table) = blood.drive.open_genesis(LIB, KEY, false, blood.drive_core.mem_files()) ?? fail Broken { at: "genesis" }
     std.sys.Fs.remove_tree("/run") ?? ()
     std.sys.Fs.make_dir_all("/run/cache")?
@@ -256,12 +362,12 @@ priv fn first(program: Program) -> First needs { std.sys.Fs, std.sys.Process } f
     let owner = blood.store_v2.recover_tip(STORE)?
     let mounted = Mounted { names: move table.names, methods: move table.methods, runtime: move table.summary.runtime }
     let kept = blood.query.ResidentState.new()
-    let checked = round(mut kept, move owner, program, mounted, move overlay.prefix)?
+    let checked = round(mut kept, move owner, program, mounted, move overlay.prefix, stamp)?
     First { checked, kept, mounted }
 }
 
 /// Checks what the store doesn't have yet. `prefix` is the library, for a store that's empty.
-priv fn round(mut state: blood.query.ResidentState, move owner: blood.store_v2.Session, given: Program, mounted: Mounted, move prefix: Option<blood.store_v2.StdGenesis>) -> Checked needs { std.sys.Fs, std.sys.Process } fails { Wrong, std.sys.IoError, blood.store_v2.DiskFault, blood.query.QueryFault, Broken, blood.eval.Gap } {
+priv fn round(mut state: blood.query.ResidentState, move owner: blood.store_v2.Session, given: Program, mounted: Mounted, move prefix: Option<blood.store_v2.StdGenesis>, stamp: [u8]) -> Checked needs { std.sys.Fs, std.sys.Process } fails { Wrong, std.sys.IoError, blood.store_v2.DiskFault, blood.query.QueryFault, Broken, blood.eval.Gap } {
     sized(given)?
     if given.packages.any({ p => p.name == ROOT }) { fail wrong("name", "A package can't be named `$ROOT`: the name is taken.") }
     let (program, root) = rooted(given)?
@@ -339,12 +445,14 @@ priv fn round(mut state: blood.query.ResidentState, move owner: blood.store_v2.S
         if !cs.is_clean() { fail refusal(mut cs, sites)? }
         let closed = cs.closed(prod)?
         entry_shape(program, closed)?
-        let module = link_test_main(closed)?
+        let linked = link_entry(closed)?
+        let kept = if program.keep { keep(linked, stamp, sources, known, sites, shown, program.turns)? } else { [] }
+        let module = linked.wire.module
         only_calls(program, module)?
         cs.into_resident(mut state)
         let index = blood.eval.eval_callees(module)
         let holes = holes_of(module)
-        return Checked { limits: program.limits, sources, module: .Some(module), sites, names: known, shown, work: .Entry, turns: program.turns, index, holes }
+        return Checked { limits: program.limits, sources, module: .Some(module), places: .Sites(sites), names: known, shown, work: .Entry, turns: program.turns, index, holes, kept }
     }
     // As `blood test` does, a test that doesn't compile is refused, and the others run.
     let cs = blood.query.QuerySession.check(owner.clone(), asked.cohort([id for t in tests if t.todo is .Run(id)]))?
@@ -357,7 +465,7 @@ priv fn round(mut state: blood.query.ResidentState, move owner: blood.store_v2.S
             if tests[i].todo is .Run(id) && refused.get_cloned(id) is .Some(why) { tests[i].todo = .Refuse(why) }
         }
         if !tests.any({ t => t.todo is .Run(_) }) {
-            return Checked { limits: program.limits, sources, module: .None, sites, names: known, shown, work: .Tests { cases: unlinked(tests)?, gaps: [] } }
+            return Checked { limits: program.limits, sources, module: .None, places: .Sites(sites), names: known, shown, work: .Tests { cases: unlinked(tests)?, gaps: [] } }
         }
         cs = blood.query.QuerySession.check(owner.clone(), asked.cohort([id for t in tests if t.todo is .Run(id)]))?
         // Each test compiles by itself, and not with the others.
@@ -371,7 +479,7 @@ priv fn round(mut state: blood.query.ResidentState, move owner: blood.store_v2.S
     only_calls(program, linked.module)?
     let work = Work.Tests { cases: cases_of(tests, closed)?, gaps: linked.gaps }
     cs.into_resident(mut state)
-    Checked { limits: program.limits, sources, module: .Some(linked.module), sites, names: known, shown, work }
+    Checked { limits: program.limits, sources, module: .Some(linked.module), places: .Sites(sites), names: known, shown, work }
 }
 
 /// What every check of a program asks of the compiler but its roots.

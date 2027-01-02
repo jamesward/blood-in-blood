@@ -791,3 +791,35 @@ test("many programs of turns share a server's memory, beside its runs, and none 
     assert.equal(await games[1].turn(() => '5'), '10')
   } finally { for (const game of games) game.close(); server.close() }
 })
+
+test('a program kept by its check runs again without one, the same, and says where it went wrong', { skip: !native }, async () => {
+  const server = new Native(at('work/native').pathname, at('work/library.pack').pathname, body('""'), { jobs: 1 })
+  try {
+    const source = main('namespace main\npub fn main.run() -> str {\n    let n = std.num.parse_u64(host.ask("n")) catch { _ => 0 }\n    assert n != 7\n    "${n * 2}"\n}\n')
+    let kept = null
+    assert.equal(await server.run(source, () => '4', { keep: (b) => { kept = b } }), '8')
+    assert(kept instanceof Uint8Array && kept.length > 0)
+    // The same answers, from what was kept, and a failure still has its place and line.
+    assert.equal(await server.run({ kept }, () => '5'), '10')
+    await assert.rejects(server.run({ kept }, () => '7'), (e) => e instanceof Wrong && e.message.includes('main/main.blood:4') && e.message.includes('assert n != 7') && e.diagnostics[0].line === 4)
+    // Bytes that aren't a kept program are refused, as the engine's fault, not the program's.
+    const broken = Uint8Array.from(kept); broken[broken.length >> 1] ^= 0xff
+    await assert.rejects(server.run({ kept: broken }, () => '1'), (e) => !(e instanceof Wrong))
+    await assert.rejects(server.run({ kept: new Uint8Array([1, 2, 3]) }, () => '1'), (e) => !(e instanceof Wrong) && e.message.includes('kept'))
+  } finally { server.close() }
+})
+
+test('a program of turns is kept, and its turns run from what was kept', { skip: !native }, async () => {
+  const server = new Native(at('work/native').pathname, at('work/library.pack').pathname, body('""'), { jobs: 1 })
+  try {
+    let kept = null
+    const checked = server.turns(main(doubles), { keep: (b) => { kept = b } })
+    assert.equal(await checked.turn(() => '3'), '6')
+    checked.close()
+    const again = server.turns({ kept }, { steps: 200_000 })
+    for (let n = 10; n < 15; n++) assert.equal(await again.turn(() => String(n)), String(2 * n))
+    // Its own limits, given with what was kept.
+    await assert.rejects(again.turn(() => '10000000'), (e) => e instanceof Wrong && e.message.includes('steps'))
+    again.close()
+  } finally { server.close() }
+})

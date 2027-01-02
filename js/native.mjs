@@ -5,7 +5,7 @@ import { Socket } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
-import { ASKS, CALLS, DIAGNOSTICS, DONE, MOST, PROGRAM, SECONDS, TOKENS, WRONG, answering, packed, wrong, Wrong } from './inblood.mjs'
+import { ASKS, CALLS, DIAGNOSTICS, DONE, KEPT, MOST, PROGRAM, SECONDS, TOKENS, WRONG, answering, packed, wrong, Wrong } from './inblood.mjs'
 
 export class Native {
   #next = 0
@@ -79,30 +79,34 @@ export class Native {
    * A program of turns, as `NativeTurns`, in a process of this server's, which relays what it says and hears: many
    * share the server's memory, and don't count among its `jobs`. It lasts `seconds`.
    */
-  turns(packages, { seconds = SECONDS, steps, allocations, heap } = {}) {
+  turns(packages, { seconds = SECONDS, steps, allocations, heap, keep = null } = {}) {
     if (this.#gone) throw new Error(this.#gone)
     const name = `@${this.#next++}`, at = join(this.dir, name.slice(1))
-    writeFileSync(at, packed(packages, this.program, false, { steps, allocations, heap, turns: true }))
+    writeFileSync(at, packed(packages, this.program, false, { steps, allocations, heap, turns: true, keep: !!keep }))
     const server = this.server
     const turns = new Turns(
       (bytes) => { server.stdin.write(`${name} ${bytes.length}\n`); server.stdin.write(bytes) },
-      () => { if (this.#relays.has(name)) server.stdin.write(`${name} end\n`); rmSync(at, { force: true }) })
+      () => { if (this.#relays.has(name)) server.stdin.write(`${name} end\n`); rmSync(at, { force: true }) }, keep)
     this.#relays.set(name, turns)
     server.stdin.write(`${at} ${name} ${Math.max(1, Math.ceil(seconds))}\n`)
     return turns
   }
 
-  /** As `Inblood.run`, but many may run at once. When the server is gone, make a new `Native`. */
-  async run(packages, host) { return this.#run(packages, host, false) }
+  /**
+   * As `Inblood.run`, but many may run at once. When the server is gone, make a new `Native`. `keep`, a function,
+   * gets the program as checked, bytes that a later run takes in place of its source (`{ kept }` as `packages`),
+   * and that runs then without being checked again.
+   */
+  async run(packages, host, { keep = null } = {}) { return this.#run(packages, host, false, keep) }
 
   /** As `Inblood.test`, but many may run at once. */
   async test(packages, host) { return JSON.parse(await this.#run(packages, host, true)) }
 
-  async #run(packages, host, tests) {
+  async #run(packages, host, tests, keep = null) {
     const answer = answering(host)
     if (this.#gone) throw new Error(this.#gone)
     const at = join(this.dir, String(this.#next++)), out = at + '.out', into = at + '.in'
-    writeFileSync(at, packed(packages, this.program, tests, this.limits))
+    writeFileSync(at, packed(packages, this.program, tests, { ...this.limits, keep: !!keep }))
     execFileSync('mkfifo', [out, into])
     // Kept open for as long as the process may write: then its end is the end of what's read.
     const held = openSync(out, constants.O_RDWR), heldIn = openSync(into, constants.O_RDWR)
@@ -133,7 +137,9 @@ export class Native {
           }
           if (have < size) break
           const said = Buffer.concat(parts), text = said.subarray(0, size).toString()
+          if (code === KEPT) keep?.(Buffer.from(said.subarray(0, size)))
           parts = [said.subarray(size)]; have = parts[0].length; size = -1
+          if (code === KEPT) continue
           if (code === DONE) return text
           if (code === DIAGNOSTICS) { diagnostics = JSON.parse(text); continue }
           if (code === WRONG) throw new Wrong(text, diagnostics)
@@ -165,7 +171,7 @@ class Turns {
   #waiting = []
   #gone = ''
 
-  constructor(send, stop) { Object.assign(this, { send, stop }) }
+  constructor(send, stop, keep = null) { Object.assign(this, { send, stop, keep }) }
 
   // What the process said, a message at a time, to whoever waits.
   feed(part) {
@@ -176,8 +182,9 @@ class Turns {
       const [code, size] = this.#said.subarray(0, line).toString().split(' ').map(Number)
       if (!(size >= 0 && size <= MOST)) return this.end("inblood is broken: that's no reply")
       if (this.#said.length < line + 1 + size) return
-      const text = this.#said.subarray(line + 1, line + 1 + size).toString()
+      const body = this.#said.subarray(line + 1, line + 1 + size), text = body.toString()
       this.#said = this.#said.subarray(line + 1 + size)
+      if (code === KEPT) { this.keep?.(Buffer.from(body)); continue }
       const w = this.#waiting.shift()
       if (w) w.resolve({ code, text }); else this.#heard.push({ code, text })
     }

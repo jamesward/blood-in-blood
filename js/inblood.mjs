@@ -60,7 +60,7 @@ export const answering = (host = {}) => {
 }
 
 // What `inblood_step` and the native server say: as in wasm/exports.blood.
-export const DONE = 1, WRONG = 2, ASKS = 3, BROKEN = 4, CALLS = 5, DIAGNOSTICS = 6
+export const DONE = 1, WRONG = 2, ASKS = 3, BROKEN = 4, CALLS = 5, DIAGNOSTICS = 6, KEPT = 7
 
 /** A Wrong of the host's, as the engines make them. */
 export { wrong }
@@ -320,13 +320,16 @@ const givable = (testCaps) => { for (const c of testCaps) if (!TEST_CAPS.include
  * A program, as `inblood.Program.unpacked` takes it: to call `main.run`, or with `tests` to run its tests. With
  * `turns`, its entry runs again each time it ends (`NativeTurns`).
  */
-export const packed = (packages, most = MOST, tests = false, { steps, allocations, heap, turns = false } = {}) => {
+export const packed = (packages, most = MOST, tests = false, { steps, allocations, heap, turns = false, keep = false } = {}) => {
+  // A program kept by a check before (`{ kept }`) runs without its source, with the limits given now.
+  if (packages.kept instanceof Uint8Array) return packedKept(packages.kept, { steps, allocations, heap, turns })
   // Of the whole program, beside the first package's name.
   const limits = Object.entries({ steps, pieces: allocations, heap }).filter(([, n]) => n !== undefined).map(([k, n]) => {
     if (!Number.isSafeInteger(n) || n < 1) throw new TypeError(`${k} must be a whole number of at least 1`)
     return `/${k}:${n}`
   })
   if (turns) limits.push('/turns')
+  if (keep) limits.push('/keep')
   const out = pack(Object.entries(packages).flatMap(([name, { source, deps = [], shown = false, testCaps = [], provides = [], files = {} }], i) => {
     // A space would make a name into a name and a package that it may use, and a slash into `/shown` or `/tests`.
     for (const n of [name, ...deps]) if (!/^[^\s\/\\]+$/.test(n)) throw wrong('name', `A package can't be named ${JSON.stringify(n)}.`)
@@ -342,8 +345,14 @@ export const packed = (packages, most = MOST, tests = false, { steps, allocation
   return out
 }
 
+/** A program kept by a check of the native server's (what `keep` gave), with the limits of this run. */
+export const packedKept = (kept, { steps, allocations, heap, turns = false } = {}) => {
+  const words = Object.entries({ steps, pieces: allocations, heap }).filter(([, n]) => n !== undefined).map(([k, n]) => `/${k}:${n}`)
+  return pack([['/kept', ...words, ...(turns ? ['/turns'] : [])].join(' '), kept])
+}
+
 const pack = (parts) => {
-  const all = parts.map((p) => bytes.encode(p)), out = new Uint8Array(all.reduce((sum, p) => sum + 4 + p.length, 0)), view = new DataView(out.buffer)
+  const all = parts.map((p) => (p instanceof Uint8Array ? p : bytes.encode(p))), out = new Uint8Array(all.reduce((sum, p) => sum + 4 + p.length, 0)), view = new DataView(out.buffer)
   let at = 0
   for (const p of all) { view.setUint32(at, p.length, true); out.set(p, at + 4); at += 4 + p.length }
   return out

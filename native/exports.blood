@@ -3,7 +3,8 @@ namespace native;
 
 /// Checks the program `base`, and then waits for others: each runs in a process of its own, from which
 /// this returns. What it says has the codes of `inblood_step` in wasm/exports.blood, and 6 before 2: what's wrong as
-/// data, as `inblood.Wrong.data_json` has it. A program with `turns` runs again each time it ends, and a turn that's
+/// data, as `inblood.Wrong.data_json` has it. 7, first, is the program as checked, when the host asked to keep it:
+/// bytes, not text (`inblood.Checked.kept`). A program with `turns` runs again each time it ends, and a turn that's
 /// wrong says so and is followed by the next. False when it never got to where it waits.
 @export("native_serve")
 pub fn native_serve(library: [u8], base: [u8]) -> bool needs { jail.C } {
@@ -12,8 +13,11 @@ pub fn native_serve(library: [u8], base: [u8]) -> bool needs { jail.C } {
             let checked = inblood.check_next(inblood.Library.of(library)?, jail.sized(inblood.Program.unpacked(base)?))?
             // For the times of a request, when the host asks for them.
             jail.C.checked()
-            let run = checked.started()
-            if !checked.turns() { return native.go(mut run)? }
+            // The program as checked, when the host asked to keep it (`/keep`): it runs from that later (`/kept`).
+            if !checked.kept().is_empty() { jail.C.say(7, checked.kept()) }
+            let turns = checked.turns()
+            let run = checked.into_run()
+            if !turns { return native.go(mut run)? }
             loop {
                 let _ = native.go(mut run) catch { inblood.Wrong { text, diagnostics } => { native.wrong(inblood.Wrong { text, diagnostics }); false }, e => fail e }
                 run.over()

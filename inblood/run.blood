@@ -113,6 +113,15 @@ pub fn Checked.start(checked: Checked, limits: Limits) -> Run {
 /// Starts it with the `limits` of its `Program`.
 pub fn Checked.started(checked: Checked) -> Run { checked.start(checked.limits) }
 
+/// Starts it with the `limits` of its `Program`, taking it: no copy of its module, which is most of its memory.
+pub fn Checked.into_run(move checked: Checked) -> Run {
+    let c = move checked
+    // What was kept has gone to the host by now.
+    c.kept = []
+    let limits = c.limits
+    Run { checked: move c, limits, left: limits.steps, known: "", texts: "", asked: .None }
+}
+
 /// Answers the question that `go` came back with.
 pub fn Run.answer(mut run: Run, answer: str) {
     if run.asked is .Some(q) {
@@ -234,7 +243,7 @@ fn trapped(run: Run, m: compiler.BirModule, seen: blood.eval.TraceCapture, kind:
     }
     for frame in seen.frames {
         let .Some(def) = run.checked.names.get_cloned(name_of(m, frame.func)) else { continue }
-        let .Some(place) = run.checked.sites.context(def) else { continue }
+        let .Some(place) = run.checked.context(def) else { continue }
         let .Some(at) = blood.diag.resolve_store_site(place, .Expr { id: frame.origin }) else { continue }
         return Wrong { text: text.clone(), diagnostics: [Diagnostic { file: at.span.path.clone(), line: at.loc.line, column: at.loc.col, code, message: text.clone() }] }
     }
@@ -371,7 +380,7 @@ fn failure(run: Run, m: compiler.BirModule, seen: blood.eval.TraceCapture, kind:
     if detail != "" && may_show(run, m, seen) { text.push(": ${blood.runner.strip_expect_markers(detail)}") }
     for frame in seen.frames {
         let .Some(def) = run.checked.names.get_cloned(name_of(m, frame.func)) else { continue }
-        let .Some(place) = run.checked.sites.context(def) else { continue }
+        let .Some(place) = run.checked.context(def) else { continue }
         text.push("\nin ${blood.declared_join(def.ns, def.label)}")
         // The message is for the program's author, who may not see the source or the values of the other
         // packages: some can be the host's.
